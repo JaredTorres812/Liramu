@@ -85,6 +85,7 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
@@ -117,6 +118,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -479,6 +481,7 @@ fun ExpandedNowPlayingScreen(
     }
     val (audioState, audioActions) = rememberAudioOutputController()
     val (refreshAudioDevices, selectAudioRoute) = audioActions
+    val castUi by com.applemusic.android.playback.cast.LiramuCastManager.state.collectAsState()
 
     var draggingValue by remember { mutableFloatStateOf(-1f) }
     var dragAccumulated by remember { mutableFloatStateOf(0f) }
@@ -769,8 +772,8 @@ fun ExpandedNowPlayingScreen(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = audioState.kind.icon,
-                                contentDescription = audioState.deviceName ?: "Conectar dispositivo",
+                                imageVector = if (castUi.isConnected) Icons.Rounded.CastConnected else audioState.kind.icon,
+                                contentDescription = castUi.connectedDeviceName ?: audioState.deviceName ?: "Conectar dispositivo",
                                 modifier = Modifier.size(21.dp)
                             )
                         }
@@ -1841,6 +1844,9 @@ fun ExpandedNowPlayingScreen(
                                 }
                             }
                         }
+
+                        // Chromecast / Google TV: portada (animada si existe) y letra en seguimiento en la TV
+                        CastDevicesSection(cardBg = sheetCardBg, titleTint = titleTint)
                     } else {
                         // Pestaña CONTROLS: solo control de volumen en vivo
                         Surface(
