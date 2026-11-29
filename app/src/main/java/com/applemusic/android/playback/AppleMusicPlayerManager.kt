@@ -241,6 +241,18 @@ class AppleMusicPlayerManager(
                     mainHandler.postDelayed({ _state.update { it.copy(isTransitioning = false) } }, fadeMs + fadeInMs)
                 }
             }
+            // Reproductor web oculto sin uso mientras suena el nativo: liberarlo tras 45 s.
+            val nativePlaying = !usingWebEngine && nativeController?.playbackState == PlaybackState.PLAYING
+            if (nativePlaying && webPlayerView != null && activeVideoHost == null) {
+                if (nativeOnlySinceMs == 0L) nativeOnlySinceMs = nowMs
+                else if (nowMs - nativeOnlySinceMs > 45_000L) {
+                    nativeOnlySinceMs = 0L
+                    releaseIdleWebPlayer()
+                }
+            } else {
+                nativeOnlySinceMs = 0L
+            }
+
             // Temporizador de apagado (Sleep Timer)
             val sleepEndAt = sleepTimerTargetElapsedMs
             if (sleepEndAt > 0L) {
@@ -306,6 +318,15 @@ class AppleMusicPlayerManager(
             )
         }
         restoreLastPlaybackState()
+        run {
+            val creds = tokenManager.getCredentials()
+            val saved = audioPrefs.getInt(KEY_NATIVE_REJECTED_TOKEN, 0)
+            if (saved != 0 && creds.webDeveloperToken.isNotBlank() && saved == creds.webDeveloperToken.hashCode() &&
+                !(creds.hasDeveloperToken && creds.hasUserToken)
+            ) {
+                nativeRejectedWebToken = true
+            }
+        }
         mediaSessionBridge = PlaybackMediaSessionBridge(
             context = appContext,
             onPlay = { if (!_state.value.isPlaying) togglePlayPause() },
@@ -469,10 +490,31 @@ class AppleMusicPlayerManager(
         prewarmNativeController()
         val creds = tokenManager.getCredentials()
         if (!creds.hasWebSession && !creds.hasUserToken) return
+        // Antes la página completa de music.apple.com se cargaba SIEMPRE en un WebView oculto, aunque se
+        // reprodujera con el motor nativo: consumía CPU, memoria y datos en segundo plano (trabones y cargas
+        // lentas). Ahora solo se precarga si el motor web es el que se va a usar; para radio y videos se crea
+        // bajo demanda.
+        if (shouldUseNativeEngine()) return
         mainHandler.post {
             ensureWebPlayer()
         }
     }
+
+    /** Libera el WebView oculto si lleva un rato sin usarse mientras suena el motor nativo. */
+    private fun releaseIdleWebPlayer() {
+        val wv = webPlayerView ?: return
+        if (usingWebEngine || activeVideoHost != null) return
+        Log.d(TAG, "Liberando el reproductor web inactivo")
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        runCatching { wv.stopLoading() }
+        runCatching { wv.loadUrl("about:blank") }
+        runCatching { wv.destroy() }
+        webPlayerView = null
+        webPlayerReady = false
+        pendingWebQueueJs = null
+    }
+
+    private var nativeOnlySinceMs = 0L
 
     private data class PlayRequest(
         val item: HomeItem,
@@ -1744,6 +1786,7 @@ class AppleMusicPlayerManager(
         override fun onPlaybackStateChanged(controller: MediaPlayerController, previousState: Int, currentState: Int) {
             if (currentState == PlaybackState.PLAYING) {
                 nativeWorkedWithCurrentToken = true
+                if (nativeRejectedWebToken) audioPrefs.edit().remove(KEY_NATIVE_REJECTED_TOKEN).apply()
                 nativeRejectedWebToken = false
             }
             val badge = AudioSpatialCapabilities.mapAudioVariantBadge(controller.audioVariant)
@@ -1873,6 +1916,9 @@ class AppleMusicPlayerManager(
             // sin sesión web (tablet), se quedaban sin cargar. Solo se marca si el nativo nunca funcionó con este token.
             if (!(creds.hasDeveloperToken && creds.hasUserToken) && !nativeWorkedWithCurrentToken) {
                 nativeRejectedWebToken = true
+                // Recordarlo entre aperturas: si no, cada vez que se abre la app la primera canción intentaba
+                // el motor nativo, fallaba y solo entonces pasaba al web (carga lenta).
+                audioPrefs.edit().putInt(KEY_NATIVE_REJECTED_TOKEN, creds.webDeveloperToken.hashCode()).apply()
             }
             val fallbackReq = pendingRequest
             if (fallbackReq != null && !usingWebEngine) {
@@ -1912,6 +1958,7 @@ class AppleMusicPlayerManager(
     private companion object {
         const val TAG = "AppleMusicPlayer"
         const val KEY_ATMOS_MODE = "dolby_atmos_mode"
+        const val KEY_NATIVE_REJECTED_TOKEN = "native_rejected_web_token_hash"
         const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
