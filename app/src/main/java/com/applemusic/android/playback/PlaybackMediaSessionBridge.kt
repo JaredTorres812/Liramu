@@ -72,6 +72,14 @@ internal class PlaybackMediaSessionBridge(
     private var cachedArtwork: Bitmap? = null
     private var artworkJob: Job? = null
     private var lastState: PlaybackUiState = PlaybackUiState()
+    // Firmas de lo último publicado: el reproductor llama a update() cada 400 ms y antes se reenviaba TODO
+    // (cola de 50 pistas, metadatos con portada de 1024 px y notificación) en cada llamada. Ese tráfico al
+    // sistema y el reescalado de la portada en el hilo principal provocaban trabones en la reproducción.
+    private var lastQueueSignature: Int? = null
+    private var lastPlaybackSignature: String? = null
+    private var lastPublishedPositionMs: Long = 0L
+    private var lastPublishedAtElapsedMs: Long = 0L
+    private var lastMetadataSignature: String? = null
 
     private val actionReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -167,15 +175,24 @@ internal class PlaybackMediaSessionBridge(
         PlaybackSessionRegistry.latestState = state
         val item = state.currentItem
         if (item == null) {
-            notificationManager.cancel(NOTIFICATION_ID)
-            mediaSession.isActive = false
+            if (lastMetadataSignature != null || mediaSession.isActive) {
+                notificationManager.cancel(NOTIFICATION_ID)
+                mediaSession.isActive = false
+            }
+            lastQueueSignature = null
+            lastPlaybackSignature = null
+            lastMetadataSignature = null
             return
         }
 
         if (!mediaSession.isActive) mediaSession.isActive = true
 
-        // Publicar cola para Android Auto (Up Next / En cola)
-        if (state.queueItems.isNotEmpty()) {
+        // Publicar cola para Android Auto (Up Next / En cola) solo cuando cambia
+        val queueSignature = state.queueItems.take(50).fold(state.contextTitle.hashCode()) { acc, t ->
+            31 * acc + (t.index * 7919 + t.title.hashCode() + 17 * t.subtitle.hashCode())
+        }
+        if (state.queueItems.isNotEmpty() && queueSignature != lastQueueSignature) {
+            lastQueueSignature = queueSignature
             val queue = state.queueItems.take(50).map { track ->
                 val desc = MediaDescription.Builder()
                     .setMediaId("${AppleMusicAutoService.QUEUE_PREFIX}${track.index}")
@@ -205,12 +222,23 @@ internal class PlaybackMediaSessionBridge(
             PlaybackState.ACTION_SKIP_TO_PREVIOUS or
             PlaybackState.ACTION_SEEK_TO
 
-        mediaSession.setPlaybackState(
-            PlaybackState.Builder()
-                .setActions(actions)
-                .setState(pbState, state.positionMs.coerceAtLeast(0L), if (state.isPlaying) 1f else 0f)
-                .build()
-        )
+        // El sistema extrapola la posición con la velocidad: solo republicar si cambia el estado o hay un salto.
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val playbackSignature = "$pbState|${state.isPlaying}"
+        val expectedPos = lastPublishedPositionMs +
+            if (lastPlaybackSignature?.endsWith("|true") == true) nowElapsed - lastPublishedAtElapsedMs else 0L
+        val jumped = kotlin.math.abs(state.positionMs - expectedPos) > 1_500L
+        if (playbackSignature != lastPlaybackSignature || jumped) {
+            lastPlaybackSignature = playbackSignature
+            lastPublishedPositionMs = state.positionMs.coerceAtLeast(0L)
+            lastPublishedAtElapsedMs = nowElapsed
+            mediaSession.setPlaybackState(
+                PlaybackState.Builder()
+                    .setActions(actions)
+                    .setState(pbState, state.positionMs.coerceAtLeast(0L), if (state.isPlaying) 1f else 0f, nowElapsed)
+                    .build()
+            )
+        }
 
         val artUrl = item.artworkUrl?.takeIf { it.isNotBlank() }
         if (artUrl != lastArtworkUrl) {
@@ -233,6 +261,12 @@ internal class PlaybackMediaSessionBridge(
 
     private fun publishMetadataAndNotification(state: PlaybackUiState) {
         val item = state.currentItem ?: return
+        val signature = listOf(
+            item.id, item.title, item.subtitle, state.durationMs / 1000L, state.contextTitle,
+            state.isAutoplayItem, state.isPlaying, System.identityHashCode(cachedArtwork)
+        ).joinToString("|")
+        if (signature == lastMetadataSignature) return
+        lastMetadataSignature = signature
         val metaBuilder = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, item.title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, item.subtitle)

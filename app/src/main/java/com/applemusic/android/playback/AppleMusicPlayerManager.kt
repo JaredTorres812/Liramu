@@ -158,6 +158,18 @@ class AppleMusicPlayerManager(
 
     private val progressTicker = object : Runnable {
         override fun run() {
+            // Si algo falla en un tick, el temporizador (y el resto) no debe dejar de funcionar.
+            try {
+                tick()
+            } catch (t: Throwable) {
+                Log.w(TAG, "progressTicker", t)
+            } finally {
+                mainHandler.removeCallbacks(this)
+                mainHandler.postDelayed(this, 400L)
+            }
+        }
+
+        private fun tick() {
             val nowMs = SystemClock.elapsedRealtime()
             if (!usingWebEngine) {
                 nativeController?.let { ctrl ->
@@ -193,7 +205,8 @@ class AppleMusicPlayerManager(
                 val remaining = st.durationMs - estPos
                 val trackKey = "${st.switchKeyToken()}_${cur?.id.orEmpty()}"
                 val hasNext = st.queuePosition in 0 until st.queueItems.lastIndex || st.autoplayEnabled
-                if (hasNext && remaining in 350L..fadeWindowMs && lastAutoCrossfadeTrackKey != trackKey) {
+                val sleepAtEndOfThisTrack = sleepTimerEndOfTrackTrackId != null && sleepTimerEndOfTrackTrackId == cur?.id
+                if (hasNext && !sleepAtEndOfThisTrack && remaining in 350L..fadeWindowMs && lastAutoCrossfadeTrackKey != trackKey) {
                     lastAutoCrossfadeTrackKey = trackKey
                     // El fundido ocupa toda la ventana elegida (antes se limitaba a 4,2 s).
                     val fadeMs = (remaining - 250L).coerceIn(600L, 12_000L)
@@ -235,8 +248,9 @@ class AppleMusicPlayerManager(
                 if (rem <= 0L) {
                     sleepTimerTargetElapsedMs = 0L
                     _state.update { it.copy(sleepTimerRemainingMs = 0L, sleepTimerEndOfTrack = false) }
-                    if (_state.value.isPlaying) togglePlayPause()
-                } else {
+                    pauseForSleepTimer()
+                } else if (rem / 1000L != _state.value.sleepTimerRemainingMs / 1000L) {
+                    // Solo al cambiar de segundo (antes refrescaba la UI cada 400 ms).
                     _state.update { it.copy(sleepTimerRemainingMs = rem) }
                 }
             }
@@ -245,7 +259,9 @@ class AppleMusicPlayerManager(
             if (endTrackId != null && !activeTrackId.isNullOrBlank() && activeTrackId != endTrackId) {
                 sleepTimerEndOfTrackTrackId = null
                 _state.update { it.copy(sleepTimerEndOfTrack = false) }
-                if (_state.value.isPlaying) togglePlayPause()
+                // Ya empezó la siguiente: pausar y dejarla al inicio para que al reanudar empiece desde 0.
+                pauseForSleepTimer()
+                mainHandler.postDelayed({ if (!userIntentPlaying) seekTo(0L) }, 350L)
             }
 
             // Persistir continuidad de la canción cada 3 s para restaurarla al volver a abrir la app
@@ -255,7 +271,6 @@ class AppleMusicPlayerManager(
             }
 
             mediaSessionBridge.update(_state.value)
-            mainHandler.postDelayed(this, 400L)
         }
     }
 
@@ -815,6 +830,48 @@ class AppleMusicPlayerManager(
         } else {
             _state.update { it.copy(isPlaying = !it.isPlaying) }
         }
+    }
+
+    /**
+     * Pausa forzada del temporizador. Antes se usaba `togglePlayPause()`: si en ese instante el estado decía
+     * "no reproduciendo" (p. ej. cargando), no pausaba o incluso volvía a reproducir. Aquí se pausa siempre
+     * y se verifica un momento después por si el motor siguió sonando.
+     */
+    private fun pauseForSleepTimer() {
+        nativeFader.cancelAndRestore()
+        restoredPendingPlay = false
+        userIntentPlaying = false
+        lastPlayPauseToggleAtMs = SystemClock.elapsedRealtime()
+        _state.update { it.copy(isPlaying = false) }
+        mediaSessionBridge.update(_state.value)
+        forcePauseEngines()
+        mainHandler.postDelayed({ if (!userIntentPlaying) forcePauseEngines() }, 1_500L)
+    }
+
+    private fun forcePauseEngines() {
+        if (usingWebEngine || webPlayerView != null) {
+            evalWebJs(
+                """
+                (async function() {
+                  try {
+                    window.__amUserPaused = true;
+                    if (window.__amFadeTimer) { clearInterval(window.__amFadeTimer); window.__amFadeTimer = null; }
+                    var els = document.querySelectorAll('audio,video');
+                    for (var i = 0; i < els.length; i++) { try { els[i].pause(); } catch (e) {} }
+                    var mk = MusicKit.getInstance();
+                    if (mk) {
+                      try { await mk.pause(); } catch (e) {}
+                      if (typeof window.__amBaseVol === 'number' && window.__amBaseVol > 0.05) { try { mk.volume = window.__amBaseVol; } catch (e) {} }
+                    }
+                  } catch (e) {}
+                })();
+                """.trimIndent()
+            )
+        }
+        nativeController?.let { ctrl ->
+            runCatching { if (ctrl.playbackState == PlaybackState.PLAYING || ctrl.isBuffering) ctrl.pause() }
+        }
+        _state.update { it.copy(isPlaying = false) }
     }
 
     fun skipNext() {
