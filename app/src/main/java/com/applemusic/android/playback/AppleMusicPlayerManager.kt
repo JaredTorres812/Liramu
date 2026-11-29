@@ -84,6 +84,8 @@ class AppleMusicPlayerManager(
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    /** Crossfade del motor nativo (el SDK no tiene volumen propio): fundido con el volumen multimedia. */
+    private val nativeFader = NativeVolumeFader(appContext, mainHandler)
     private val audioPrefs = appContext.getSharedPreferences("am_audio_quality", Context.MODE_PRIVATE)
     @Volatile
     private var nativeRejectedWebToken = false
@@ -174,14 +176,18 @@ class AppleMusicPlayerManager(
                 }
             }
 
-            // Crossfade / AutoMix automático (respeta continuidad gapless en álbumes en orden para no cortar pistas enlazadas)
+            // Crossfade / AutoMix automático. El crossfade elegido por el usuario aplica siempre;
+            // AutoMix respeta la continuidad gapless de los álbumes en orden para no cortar pistas enlazadas.
             val fadeWindowMs = effectiveTransitionMs()
             val st = _state.value
             val cur = st.currentItem
             val isStation = cur?.type?.contains("station", ignoreCase = true) == true ||
                 cur?.id?.startsWith("ra.") == true
             val isContinuousAlbum = explicitContainerIsAlbum && !st.shuffleEnabled
-            if (fadeWindowMs > 0L && !isContinuousAlbum && st.isPlaying && !st.isVideo && !isStation && st.durationMs > 15_000L) {
+            val skipForAlbum = isContinuousAlbum && crossfadeDurationMs <= 0L
+            // El usuario pausó a media transición: devolver el volumen de inmediato.
+            if (nativeFader.isFading && !userIntentPlaying) nativeFader.cancelAndRestore()
+            if (fadeWindowMs > 0L && !skipForAlbum && st.isPlaying && !st.isVideo && !isStation && st.durationMs > 15_000L) {
                 val elapsedSinceUpdate = (nowMs - st.positionUpdatedAtElapsedMs).coerceIn(0L, 1_500L)
                 val estPos = st.positionMs + elapsedSinceUpdate
                 val remaining = st.durationMs - estPos
@@ -189,9 +195,11 @@ class AppleMusicPlayerManager(
                 val hasNext = st.queuePosition in 0 until st.queueItems.lastIndex || st.autoplayEnabled
                 if (hasNext && remaining in 350L..fadeWindowMs && lastAutoCrossfadeTrackKey != trackKey) {
                     lastAutoCrossfadeTrackKey = trackKey
+                    // El fundido ocupa toda la ventana elegida (antes se limitaba a 4,2 s).
+                    val fadeMs = (remaining - 250L).coerceIn(600L, 12_000L)
+                    val fadeInMs = minOf(fadeMs, 2_000L)
                     _state.update { it.copy(isTransitioning = true) }
                     if (usingWebEngine) {
-                        val fadeMs = remaining.coerceIn(700L, 4_200L)
                         evalWebJs(
                             """
                             (async function() {
@@ -200,17 +208,24 @@ class AppleMusicPlayerManager(
                                 if (!mk || !mk.isPlaying) return;
                                 if (window.__amFadeOut) await window.__amFadeOut(mk, $fadeMs);
                                 await mk.skipToNextItem();
-                                if (window.__amFadeIn) window.__amFadeIn(mk, ${minOf(fadeMs, 1_800L)});
+                                if (window.__amFadeIn) window.__amFadeIn(mk, $fadeInMs);
                               } catch (e) {}
                             })();
                             """.trimIndent()
                         )
-                    } else if (remaining <= 1_400L) {
-                        nativeController?.let { ctrl ->
-                            if (ctrl.canSkipToNextItem()) ctrl.skipToNextItem()
+                    } else if (nativeFader.canFade()) {
+                        // Antes este caso solo saltaba si faltaban <= 1,4 s, pero se evaluaba una sola vez
+                        // con ~5 s restantes, así que el crossfade nativo nunca hacía nada.
+                        nativeFader.fadeOut(fadeMs) {
+                            val now = _state.value
+                            val stillSameTrack = "${now.switchKeyToken()}_${now.currentItem?.id.orEmpty()}" == trackKey
+                            if (stillSameTrack) {
+                                nativeController?.let { ctrl -> if (ctrl.canSkipToNextItem()) ctrl.skipToNextItem() }
+                            }
+                            nativeFader.fadeIn(fadeInMs)
                         }
                     }
-                    mainHandler.postDelayed({ _state.update { it.copy(isTransitioning = false) } }, 2_200L)
+                    mainHandler.postDelayed({ _state.update { it.copy(isTransitioning = false) } }, fadeMs + fadeInMs)
                 }
             }
             // Temporizador de apagado (Sleep Timer)
@@ -553,6 +568,7 @@ class AppleMusicPlayerManager(
         preloadedTracks: List<HomeItem> = emptyList()
     ) {
         restoredPendingPlay = false
+        nativeFader.cancelAndRestore()
         val request = PlayRequest(item, container, startIndex, shuffle, preloadedTracks)
         pendingRequest = request
         userIntentPlaying = true
@@ -715,6 +731,7 @@ class AppleMusicPlayerManager(
         }
         val nextPlaying = !currentSt.isPlaying
         userIntentPlaying = nextPlaying
+        if (nativeFader.isFading) nativeFader.cancelAndRestore()
         lastPlayPauseToggleAtMs = SystemClock.elapsedRealtime()
         _state.update { it.copy(isPlaying = nextPlaying) }
         mediaSessionBridge.update(_state.value)
@@ -801,6 +818,7 @@ class AppleMusicPlayerManager(
     }
 
     fun skipNext() {
+        nativeFader.cancelAndRestore()
         if (usingWebEngine) {
             evalWebJs(
                 """
@@ -821,6 +839,7 @@ class AppleMusicPlayerManager(
     }
 
     fun skipPrevious() {
+        nativeFader.cancelAndRestore()
         if (usingWebEngine) {
             evalWebJs(
                 """
@@ -856,6 +875,7 @@ class AppleMusicPlayerManager(
         pendingSeekTargetMs = clamped
         pendingSeekAtMs = nowMs
         lastAutoCrossfadeTrackKey = null
+        nativeFader.cancelAndRestore()
         _state.update {
             it.copy(
                 positionMs = clamped,
@@ -1008,6 +1028,7 @@ class AppleMusicPlayerManager(
     fun skipToQueueIndex(index: Int) {
         if (index < 0) return
         userIntentPlaying = true
+        nativeFader.cancelAndRestore()
         if (usingWebEngine) {
             evalWebJs(
                 """
@@ -1099,6 +1120,7 @@ class AppleMusicPlayerManager(
     }
 
     fun release() {
+        nativeFader.cancelAndRestore()
         mainHandler.removeCallbacks(progressTicker)
         mediaSessionBridge.release()
         nativeController?.removeListener(nativeListener)
