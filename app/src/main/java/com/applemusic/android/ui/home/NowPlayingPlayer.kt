@@ -127,6 +127,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.TransformOrigin
@@ -139,6 +140,7 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
@@ -682,6 +684,10 @@ fun ExpandedNowPlayingScreen(
         val twoPane = adaptive.useTwoPane
         val compactHeight = adaptive.isCompactHeight
         val mainControlHeight = if (compactHeight) 60.dp else 76.dp
+        // Portada "estilo álbum": de borde a borde arriba (detrás de la barra superior) y desvaneciéndose hacia
+        // el fondo, como en la página de un álbum. Solo en teléfono vertical con la portada visible.
+        val heroMode = !twoPane && !adaptive.isTablet && centerMode == NowPlayingCenterMode.ARTWORK && !playback.isVideo
+        var heroBottomPx by remember { mutableFloatStateOf(0f) }
         val dockHeight = if (compactHeight) 46.dp else 54.dp
 
         val headerSection: @Composable () -> Unit = {
@@ -856,6 +862,14 @@ fun ExpandedNowPlayingScreen(
                             )
                         }
                     }
+                } else if (heroMode) {
+                    // La portada se dibuja de borde a borde detrás (ver "hero" más abajo); aquí solo se reserva el
+                    // espacio y se mide hasta dónde llega para que el desvanecido termine antes del título.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onGloballyPositioned { heroBottomPx = it.boundsInRoot().bottom }
+                    )
                 } else {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
@@ -989,7 +1003,8 @@ fun ExpandedNowPlayingScreen(
                                         actionCtrl.onOpenMenu(
                                             MediaMenuRequest(
                                                 item = item,
-                                                accentColor = baseCoverColor
+                                                accentColor = baseCoverColor,
+                                                fromPlayer = true
                                             )
                                         )
                                     } else {
@@ -1462,6 +1477,68 @@ fun ExpandedNowPlayingScreen(
                 controlsSection()
                 Spacer(Modifier.height(if (compactHeight) 10.dp else 16.dp))
                 dockSection()
+            }
+        }
+
+        // Hero de portada a pantalla completa (estilo página de álbum), debajo de todos los controles.
+        val density = LocalDensity.current
+        AnimatedVisibility(
+            visible = heroMode && heroBottomPx > 0f,
+            enter = fadeIn(tween(320)),
+            exit = fadeOut(tween(220))
+        ) {
+            val heroHeight = with(density) { heroBottomPx.toDp() } + 36.dp
+            val heroCoverUrl = remember(item.artworkUrl) {
+                item.artworkUrl?.replace(Regex("/\\d+x\\d+([a-zA-Z]*)\\."), "/1200x1200$1.")
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(heroHeight)
+                    .graphicsLayer {
+                        translationX = artworkOffsetX
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        // Se funde con el fondo difuminado (sin corte) en el último tramo, antes del título.
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0f to Color.Black,
+                                0.70f to Color.Black,
+                                1f to Color.Transparent
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+            ) {
+                if (!heroCoverUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = heroCoverUrl,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (!motionCoverUrl.isNullOrBlank()) {
+                    MotionArtworkVideo(
+                        videoUrl = motionCoverUrl,
+                        isActive = centerMode == NowPlayingCenterMode.ARTWORK,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                // Sombra superior suave para que los botones de arriba se lean sin tapar la portada.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.50f),
+                                0.16f to Color.Black.copy(alpha = 0.18f),
+                                0.30f to Color.Transparent
+                            )
+                        )
+                )
             }
         }
 

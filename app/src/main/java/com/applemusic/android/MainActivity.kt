@@ -294,6 +294,15 @@ private fun AppleMusicApp(
             isPinned = homeViewModel::isPinned,
             onTogglePin = homeViewModel::togglePin,
             loadArtistArtwork = homeViewModel::loadArtistArtwork,
+            resolveAlbumAndArtist = { song ->
+                val credits = runCatching { homeViewModel.loadSongCredits(song) }.getOrNull()
+                val albumId = credits?.albumId?.takeIf { it.isNotBlank() }
+                val artistId = credits?.primaryArtistId?.takeIf { it.isNotBlank() }
+                    ?: song.subtitle.split(",", "&", " y ", " and ", " feat. ", " ft. ")
+                        .firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                        ?.let { name -> runCatching { homeViewModel.resolveArtistByName(name) }.getOrNull()?.id }
+                albumId to artistId
+            },
             onSetSleepTimer = { mins ->
                 homeViewModel.setSleepTimerMinutes(mins)
                 val msg = when {

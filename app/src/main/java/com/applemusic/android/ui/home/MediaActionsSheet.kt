@@ -70,6 +70,8 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,7 +99,9 @@ data class MediaMenuRequest(
     val playlistOwnerIdForRemoval: String? = null,
     val isOwnPlaylist: Boolean = false,
     val onTrackRemovedFromPlaylist: (() -> Unit)? = null,
-    val onPlaylistDeleted: (() -> Unit)? = null
+    val onPlaylistDeleted: (() -> Unit)? = null,
+    /** Abierto desde el reproductor: siempre ofrece "Ir al álbum" e "Ir al artista". */
+    val fromPlayer: Boolean = false
 )
 
 class MediaActionController(
@@ -117,7 +121,9 @@ class MediaActionController(
     val onSetSleepTimer: ((Int) -> Unit)? = null,
     val sleepTimerLabel: (() -> String?)? = null,
     val onOpenLyricsInPlayer: (() -> Unit)? = null,
-    val onOpenQueueInPlayer: (() -> Unit)? = null
+    val onOpenQueueInPlayer: (() -> Unit)? = null,
+    /** Resuelve (albumId, artistId) de una canción cuando el estado de la cuenta no los trae. */
+    val resolveAlbumAndArtist: (suspend (HomeItem) -> Pair<String?, String?>)? = null
 )
 
 val LocalMediaActionController = compositionLocalOf<MediaActionController?> { null }
@@ -168,7 +174,9 @@ fun MediaActionsBottomSheet(
     val canLibrary = isSongOrVideo || isAlbum || isPlaylist
     val canAddToPlaylist = !isVideo && (isSongOrVideo || isAlbum || isPlaylist)
     val canStartStation = !isVideo && (isSongOrVideo || isArtist || typeLower.contains("station"))
-    val canQueue = !isVideo
+    val canQueue = !isVideo && !isArtist
+    val actionCtrlTop = LocalMediaActionController.current
+    val sheetScope = rememberCoroutineScope()
 
     val isFavorite = favoriteOverrides[item.id] ?: status?.isFavorite ?: false
     val inLibrary = status?.inLibrary ?: (typeLower.startsWith("library-") || item.id.startsWith("i.") || item.id.startsWith("l.") || item.id.startsWith("p."))
@@ -176,6 +184,34 @@ fun MediaActionsBottomSheet(
     val resolvedArtistId = status?.artistId ?: request.artistIdHint
 
     val quickActions = buildList {
+        // Artista: los accesos principales arriba (Radio del artista y Fijar), como en Apple Music.
+        if (isArtist) {
+            add(
+                QuickSheetAction(
+                    icon = Icons.Rounded.Radio,
+                    label = "Radio",
+                    highlighted = false,
+                    onClick = {
+                        onStartStation(item)
+                        onDismiss()
+                    }
+                )
+            )
+            if (actionCtrlTop?.onTogglePin != null) {
+                val pinnedNow = actionCtrlTop.isPinned(item)
+                add(
+                    QuickSheetAction(
+                        icon = Icons.Rounded.PushPin,
+                        label = if (pinnedNow) "Fijado" else "Fijar",
+                        highlighted = pinnedNow,
+                        onClick = {
+                            actionCtrlTop.onTogglePin.invoke(item)
+                            onDismiss()
+                        }
+                    )
+                )
+            }
+        }
         if (isPlayable && canQueue) {
             add(
                 QuickSheetAction(
@@ -270,7 +306,7 @@ fun MediaActionsBottomSheet(
 
     val detailsGroup = buildList {
         val actionCtrl = LocalMediaActionController.current
-        val canPin = isAlbum || isPlaylist || isArtist || isSongOrVideo
+        val canPin = isAlbum || isPlaylist || isSongOrVideo
         if (canPin && actionCtrl?.onTogglePin != null) {
             val pinnedNow = actionCtrl.isPinned(item)
             add(
@@ -284,7 +320,7 @@ fun MediaActionsBottomSheet(
                 )
             )
         }
-        if (canStartStation) {
+        if (canStartStation && !isArtist) {
             add(
                 SheetMenuEntry(
                     icon = Icons.Rounded.Radio,
@@ -318,26 +354,52 @@ fun MediaActionsBottomSheet(
                 )
             )
         }
-        if (isSong && !resolvedAlbumId.isNullOrBlank()) {
+        val resolver = actionCtrlTop?.resolveAlbumAndArtist
+        if (isSong && (!resolvedAlbumId.isNullOrBlank() || (request.fromPlayer && resolver != null))) {
             add(
                 SheetMenuEntry(
                     icon = Icons.Rounded.Album,
                     title = strings.goToAlbum,
                     onClick = {
-                        onDismiss()
-                        onGoToAlbum(resolvedAlbumId, item.artworkUrl)
+                        if (!resolvedAlbumId.isNullOrBlank()) {
+                            onDismiss()
+                            onGoToAlbum(resolvedAlbumId, item.artworkUrl)
+                        } else if (resolver != null) {
+                            sheetScope.launch {
+                                val albumId = runCatching { resolver(item).first }.getOrNull()
+                                onDismiss()
+                                if (!albumId.isNullOrBlank()) {
+                                    onGoToAlbum(albumId, item.artworkUrl)
+                                } else {
+                                    android.widget.Toast.makeText(context, "No se encontró el álbum", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
                     }
                 )
             )
         }
-        if (!isArtist && !resolvedArtistId.isNullOrBlank()) {
+        if (!isArtist && (!resolvedArtistId.isNullOrBlank() || (request.fromPlayer && isSongOrVideo && resolver != null))) {
             add(
                 SheetMenuEntry(
                     icon = Icons.Rounded.Person,
                     title = strings.goToArtist,
                     onClick = {
-                        onDismiss()
-                        onGoToArtist(resolvedArtistId, item.subtitle.ifBlank { item.title })
+                        val artistName = item.subtitle.ifBlank { item.title }
+                        if (!resolvedArtistId.isNullOrBlank()) {
+                            onDismiss()
+                            onGoToArtist(resolvedArtistId, artistName)
+                        } else if (resolver != null) {
+                            sheetScope.launch {
+                                val artistId = runCatching { resolver(item).second }.getOrNull()
+                                onDismiss()
+                                if (!artistId.isNullOrBlank()) {
+                                    onGoToArtist(artistId, artistName)
+                                } else {
+                                    android.widget.Toast.makeText(context, "No se encontró el artista", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
                     }
                 )
             )
@@ -656,7 +718,7 @@ fun MediaActionsBottomSheet(
                 }
 
                 // Temporizador (Sleep Timer) integrado directamente en el mismo menú (sin ventana aparte)
-                if (sleepActionCtrl?.onSetSleepTimer != null) {
+                if (sleepActionCtrl?.onSetSleepTimer != null && !isArtist) {
                     item(key = "inline_sleep_timer") {
                         val activeTimer = sleepActionCtrl.sleepTimerLabel?.invoke()
                         val strings = com.applemusic.android.ui.theme.LocalAppStrings.current
