@@ -45,6 +45,8 @@ import org.json.JSONObject
 data class PlaybackUiState(
     val currentItem: HomeItem? = null,
     val contextTitle: String? = null,
+    /** Playlist desde la que se inició la reproducción (para "Ir a la playlist" en el reproductor). */
+    val contextPlaylist: HomeItem? = null,
     val isAutoplayItem: Boolean = false,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
@@ -663,6 +665,11 @@ class AppleMusicPlayerManager(
             it.copy(
                 currentItem = initialDisplayItem,
                 contextTitle = explicitContainerTitle,
+                contextPlaylist = container?.takeIf {
+                    val t = it.type.lowercase()
+                    // "tracklist_" = lista armada al vuelo (p. ej. canciones top de un artista), no es una playlist real.
+                    t.contains("playlist") && !t.contains("station") && !it.id.startsWith("tracklist_")
+                },
                 isAutoplayItem = false,
                 isPlaying = true,
                 isBuffering = true,
@@ -1073,6 +1080,7 @@ class AppleMusicPlayerManager(
         _state.update {
             it.copy(
                 currentItem = item,
+                contextPlaylist = null,
                 isPlaying = true,
                 isBuffering = true,
                 usingWebPlayback = true,

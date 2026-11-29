@@ -681,6 +681,11 @@ private fun AppleMusicApp(
                         val credits = runCatching { homeViewModel.loadSongCredits(song) }.getOrNull()
                         credits?.albumId to credits?.albumName
                     },
+                    onOpenPlaylist = { playlist ->
+                        showFullscreenVideo = false
+                        showNowPlaying = false
+                        playerNav.routeItem(playlist)
+                    },
                     onOpenAlbum = { albumId, albumTitle, artUrl ->
                         showFullscreenVideo = false
                         showNowPlaying = false
@@ -909,6 +914,7 @@ private fun AppleMusicApp(
                     req.onNavigateItem
                 )
             },
+            onGoToPlaylist = { playlist -> routeFromActions(playlist, req.onNavigateItem) },
             onGoToArtist = { artistId, artistName ->
                 routeFromActions(
                     HomeItem(id = artistId, type = "artists", title = artistName.orEmpty(), subtitle = "", artworkUrl = null),

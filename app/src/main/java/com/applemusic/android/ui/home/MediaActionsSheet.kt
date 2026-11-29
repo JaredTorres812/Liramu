@@ -101,7 +101,9 @@ data class MediaMenuRequest(
     val onTrackRemovedFromPlaylist: (() -> Unit)? = null,
     val onPlaylistDeleted: (() -> Unit)? = null,
     /** Abierto desde el reproductor: siempre ofrece "Ir al álbum" e "Ir al artista". */
-    val fromPlayer: Boolean = false
+    val fromPlayer: Boolean = false,
+    /** Playlist desde la que suena la canción (solo desde el reproductor): agrega "Ir a la playlist". */
+    val playlistContext: HomeItem? = null
 )
 
 class MediaActionController(
@@ -147,6 +149,7 @@ fun MediaActionsBottomSheet(
     onViewCredits: (HomeItem) -> Unit,
     onGoToAlbum: (String, String?) -> Unit,
     onGoToArtist: (String, String?) -> Unit,
+    onGoToPlaylist: (HomeItem) -> Unit = {},
     onRemoveFromPlaylist: (String, HomeItem, () -> Unit) -> Unit = { _, _, _ -> },
     onDeletePlaylist: (HomeItem, () -> Unit) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
@@ -305,6 +308,7 @@ fun MediaActionsBottomSheet(
         )
     }
 
+    val goToPlaylistLabel = if (strings.langCode.startsWith("en")) "Go to Playlist" else "Ir a la playlist"
     val detailsGroup = buildList {
         val actionCtrl = LocalMediaActionController.current
         // Fijados: álbumes completos y playlists (y artistas desde su menú), no canciones.
@@ -354,6 +358,18 @@ fun MediaActionsBottomSheet(
                     onClick = {
                         onDismiss()
                         onViewCredits(item)
+                    }
+                )
+            )
+        }
+        request.playlistContext?.let { playlist ->
+            add(
+                SheetMenuEntry(
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    title = goToPlaylistLabel,
+                    onClick = {
+                        onDismiss()
+                        onGoToPlaylist(playlist)
                     }
                 )
             )
@@ -480,7 +496,7 @@ fun MediaActionsBottomSheet(
     }.let { entries ->
         // Menú del reproductor: primero ir al álbum / artista, luego estación y créditos.
         if (!request.fromPlayer) entries else {
-            val order = listOf(strings.goToAlbum, strings.goToArtist, strings.createStation, strings.viewCredits)
+            val order = listOf(goToPlaylistLabel, strings.goToAlbum, strings.goToArtist, strings.createStation, strings.viewCredits)
             entries.sortedBy { e -> order.indexOf(e.title).let { if (it < 0) order.size else it } }
         }
     }

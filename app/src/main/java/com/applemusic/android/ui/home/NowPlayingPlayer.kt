@@ -475,7 +475,8 @@ fun ExpandedNowPlayingScreen(
     immersiveCover: Boolean = true,
     /** (albumId, nombre del álbum) de la canción, para el título de arriba y el acceso al álbum. */
     loadAlbumInfo: suspend (HomeItem) -> Pair<String?, String?> = { null to null },
-    onOpenAlbum: (albumId: String, albumTitle: String, artworkUrl: String?) -> Unit = { _, _, _ -> }
+    onOpenAlbum: (albumId: String, albumTitle: String, artworkUrl: String?) -> Unit = { _, _, _ -> },
+    onOpenPlaylist: (HomeItem) -> Unit = {}
 ) {
     val item = playback.currentItem ?: return
     val context = LocalContext.current
@@ -756,6 +757,12 @@ fun ExpandedNowPlayingScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(enabled = headerAlbumClickable) {
+                                // Desde una playlist: lleva a la playlist. En álbum, Infinito o canción suelta: al álbum.
+                                val fromPlaylist = playback.contextPlaylist?.takeIf { !playback.isAutoplayItem }
+                                if (fromPlaylist != null) {
+                                    onOpenPlaylist(fromPlaylist)
+                                    return@clickable
+                                }
                                 scope.launch {
                                     val id = songAlbumId ?: runCatching { loadAlbumInfo(item).first }.getOrNull()
                                     if (!id.isNullOrBlank()) {
@@ -1031,7 +1038,8 @@ fun ExpandedNowPlayingScreen(
                                             MediaMenuRequest(
                                                 item = item,
                                                 accentColor = baseCoverColor,
-                                                fromPlayer = true
+                                                fromPlayer = true,
+                                                playlistContext = playback.contextPlaylist?.takeIf { !playback.isAutoplayItem }
                                             )
                                         )
                                     } else {
