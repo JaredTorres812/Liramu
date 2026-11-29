@@ -1605,6 +1605,9 @@ class AppleMusicPlayerManager(
             isAutoplay: Boolean,
             epoch: Long
         ) {
+            // Si suena el motor nativo, el WebView oculto NO manda: antes su estado (pausado, posición 0,
+            // duración 0) pisaba el del nativo cada 350 ms y rompía el progreso, el crossfade y la notificación.
+            if (!usingWebEngine) return
             // Descartar eventos rezagados de una canción anterior mientras se cambia de cola
             if (epoch < switchEpoch) return
             val prevId = prevTrackIdBeforeSwitch
@@ -1699,6 +1702,7 @@ class AppleMusicPlayerManager(
 
         @JavascriptInterface
         fun onTime(positionMs: Long, durationMs: Long) {
+            if (!usingWebEngine) return
             val now = SystemClock.elapsedRealtime()
             if (prevTrackIdBeforeSwitch != null && (now - switchStartedAtMs) < 1500L) return
             _state.update { current ->
@@ -1720,6 +1724,7 @@ class AppleMusicPlayerManager(
             repeatMode: Int,
             shuffleEnabled: Boolean
         ) {
+            if (!usingWebEngine) return
             val parsed = runCatching {
                 val arr = JSONArray(queueJson)
                 buildList {
@@ -1782,10 +1787,16 @@ class AppleMusicPlayerManager(
     // Native MediaPlayerController Listener
     // ---------------------------------------------------------------------------------------------
 
+    private var nativeMidSongRetries = 0
+    private val resetMidSongRetries = Runnable { nativeMidSongRetries = 0 }
+
     private val nativeListener = object : MediaPlayerController.Listener {
         override fun onPlaybackStateChanged(controller: MediaPlayerController, previousState: Int, currentState: Int) {
             if (currentState == PlaybackState.PLAYING) {
                 nativeWorkedWithCurrentToken = true
+                // Reinicia el contador de reintentos una vez que vuelve a sonar de forma estable.
+                mainHandler.removeCallbacks(resetMidSongRetries)
+                mainHandler.postDelayed(resetMidSongRetries, 20_000L)
                 if (nativeRejectedWebToken) audioPrefs.edit().remove(KEY_NATIVE_REJECTED_TOKEN).apply()
                 nativeRejectedWebToken = false
             }
@@ -1928,6 +1939,36 @@ class AppleMusicPlayerManager(
                 val target = fallbackReq.container ?: fallbackReq.item
                 val isStation = target.type.contains("station", ignoreCase = true) || target.id.startsWith("ra.")
                 val nativeUsable = (creds.hasDeveloperToken && creds.hasUserToken) || nativeWorkedWithCurrentToken
+                // Error a media canción (p. ej. un corte de red): antes se reintentaba la solicitud ORIGINAL, así
+                // que la música volvía al inicio de la canción o incluso a la primera pista del álbum/playlist.
+                // Ahora se retoma la pista actual en la posición donde iba.
+                val st = _state.value
+                val resumePosMs = st.positionMs.takeIf { it > 3_000L } ?: 0L
+                val currentQueueIndex = runCatching { controller.playbackQueueIndex }.getOrDefault(-1)
+                if (nativeUsable && !isStation && resumePosMs > 0L && nativeMidSongRetries < 3) {
+                    nativeMidSongRetries++
+                    val resumeReq = if (fallbackReq.container != null && !fallbackReq.shuffle && currentQueueIndex >= 0) {
+                        fallbackReq.copy(startIndex = currentQueueIndex)
+                    } else if (st.currentItem != null && !fallbackReq.shuffle) {
+                        PlayRequest(st.currentItem, null, 0, false)
+                    } else {
+                        fallbackReq
+                    }
+                    Log.w(TAG, "Error a media canción: retomando en ${resumePosMs} ms (intento $nativeMidSongRetries)")
+                    _state.update { it.copy(isBuffering = true) }
+                    mainHandler.postDelayed({
+                        if (pendingRequest === fallbackReq && !usingWebEngine) {
+                            pendingRequest = resumeReq
+                            val ctrl = ensureNativeController()
+                            if (ctrl != null && prepareNative(ctrl, resumeReq)) {
+                                mainHandler.postDelayed({ if (userIntentPlaying) seekTo(resumePosMs) }, 1_200L)
+                            } else {
+                                playViaWebMusicKit(resumeReq)
+                            }
+                        }
+                    }, 800L * nativeMidSongRetries)
+                    return
+                }
                 if (nativeUsable && !isStation && nativeRetriedRequest !== fallbackReq) {
                     nativeRetriedRequest = fallbackReq
                     Log.w(TAG, "Reintentando la canción con el motor nativo")

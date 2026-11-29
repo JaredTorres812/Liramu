@@ -176,6 +176,7 @@ internal class PlaybackMediaSessionBridge(
         val item = state.currentItem
         if (item == null) {
             if (lastMetadataSignature != null || mediaSession.isActive) {
+                PlaybackForegroundService.exit()
                 notificationManager.cancel(NOTIFICATION_ID)
                 mediaSession.isActive = false
             }
@@ -281,11 +282,9 @@ internal class PlaybackMediaSessionBridge(
         }
         mediaSession.setMetadata(metaBuilder.build())
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-            if (!granted) return
-        }
+        val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
 
         val contentIntent = PendingIntent.getActivity(
             context,
@@ -333,8 +332,16 @@ internal class PlaybackMediaSessionBridge(
 
         cachedArtwork?.let { builder.setLargeIcon(it) }
 
-        runCatching {
-            notificationManager.notify(NOTIFICATION_ID, builder.build())
+        val notification = builder.build()
+        // Servicio en primer plano mientras suena: evita que Android le corte red/CPU a la app en segundo
+        // plano (la canción se cortaba y luego regresaba). En pausa sale del primer plano.
+        if (state.isPlaying) {
+            PlaybackForegroundService.enter(context, NOTIFICATION_ID, notification)
+        } else {
+            PlaybackForegroundService.exit()
+        }
+        if (canNotify) {
+            runCatching { notificationManager.notify(NOTIFICATION_ID, notification) }
         }
     }
 
@@ -393,6 +400,7 @@ internal class PlaybackMediaSessionBridge(
 
     fun release() {
         runCatching { context.unregisterReceiver(actionReceiver) }
+        PlaybackForegroundService.exit()
         notificationManager.cancel(NOTIFICATION_ID)
         mediaSession.isActive = false
         mediaSession.release()
