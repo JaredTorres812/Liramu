@@ -73,6 +73,8 @@ data class AppSettingsUiState(
     val cacheStats: DiskCacheStats = DiskCacheStats(),
     val crossfadeSeconds: Int = 0,
     val autoMixEnabled: Boolean = false,
+    /** Reproductor grande: `true` = portada inmersiva (de borde a borde), `false` = portada clásica (cuadro). */
+    val immersivePlayerCover: Boolean = true,
     val equalizer: EqualizerUiState = EqualizerUiState(),
     val userProfile: UserAccountProfile? = null
 )
@@ -121,6 +123,7 @@ class AppSettingsManager(context: Context) {
             cacheLimitMb = limitMb,
             crossfadeSeconds = crossfadeSec,
             autoMixEnabled = autoMix,
+            immersivePlayerCover = prefs.getBoolean(KEY_IMMERSIVE_COVER, true),
             userProfile = profile
         )
     }
@@ -180,6 +183,11 @@ class AppSettingsManager(context: Context) {
     fun setAutoMixEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTOMIX, enabled).apply()
         _state.update { it.copy(autoMixEnabled = enabled) }
+    }
+
+    fun setImmersivePlayerCover(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_IMMERSIVE_COVER, enabled).apply()
+        _state.update { it.copy(immersivePlayerCover = enabled) }
     }
 
     fun setCacheLimitMb(limitMb: Int) {
@@ -409,6 +417,7 @@ class AppSettingsManager(context: Context) {
         const val KEY_CACHE_LIMIT_MB = "cache_limit_mb"
         const val KEY_CROSSFADE_SEC = "audio_crossfade_sec"
         const val KEY_AUTOMIX = "audio_automix"
+        const val KEY_IMMERSIVE_COVER = "player_immersive_cover"
         const val KEY_EQ_ENABLED = "eq_enabled"
         const val KEY_EQ_PRESET = "eq_preset"
         const val KEY_EQ_BANDS = "eq_bands_json"

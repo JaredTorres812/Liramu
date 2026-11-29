@@ -972,6 +972,13 @@ class HomeRepository(
         }
     }
 
+    /** Fijados como en Apple Music para Liramu: álbumes completos, playlists y artistas (no canciones sueltas). */
+    private fun isPinnable(item: HomeItem): Boolean {
+        val t = item.type.lowercase()
+        if (t.contains("song") || t.contains("video") || t == "uploaded-audios") return false
+        return t.contains("album") || t.contains("playlist") || t.contains("artist") || t.contains("station")
+    }
+
     private fun readLocalPins(): List<HomeItem> {
         val raw = readDiskCache("local_pins_v1", Long.MAX_VALUE) ?: return emptyList()
         return runCatching { snapshotJson.decodeFromString<List<HomeItem>>(raw) }.getOrDefault(emptyList())
@@ -1014,7 +1021,7 @@ class HomeRepository(
             ?: return null
         val decoded = runCatching { snapshotJson.decodeFromString<LibraryOverviewResult>(raw) }.getOrNull() ?: return null
         val localPins = readLocalPins()
-        val mergedPins = (decoded.pinned + localPins).distinctBy { it.catalogId ?: it.id }.take(6)
+        val mergedPins = (decoded.pinned + localPins).filter(::isPinnable).distinctBy { it.catalogId ?: it.id }.take(6)
         return decoded.copy(pinned = mergedPins)
     }
 
@@ -1035,7 +1042,7 @@ class HomeRepository(
                 if (parsed.isNotEmpty()) enrichArtistsArtwork(parsed, sf, localeTag) else emptyList()
             }.onFailure { Log.d(TAG, "lib pins unavailable: ${it.message}") }.getOrDefault(emptyList())
             val local = readLocalPins()
-            val merged = (remote + local).distinctBy { it.catalogId ?: it.id }.take(6)
+            val merged = (remote + local).filter(::isPinnable).distinctBy { it.catalogId ?: it.id }.take(6)
             if (remote.isNotEmpty()) saveLocalPins(merged)
             merged
         }

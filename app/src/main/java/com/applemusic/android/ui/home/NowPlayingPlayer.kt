@@ -470,7 +470,12 @@ fun ExpandedNowPlayingScreen(
     onSkipToQueueIndex: (Int) -> Unit = {},
     onOpenMoreMenu: (HomeItem) -> Unit = {},
     openLyricsNonce: Long = 0L,
-    openQueueNonce: Long = 0L
+    openQueueNonce: Long = 0L,
+    /** Portada inmersiva (de borde a borde) o clásica (cuadro), según Configuración. */
+    immersiveCover: Boolean = true,
+    /** (albumId, nombre del álbum) de la canción, para el título de arriba y el acceso al álbum. */
+    loadAlbumInfo: suspend (HomeItem) -> Pair<String?, String?> = { null to null },
+    onOpenAlbum: (albumId: String, albumTitle: String, artworkUrl: String?) -> Unit = { _, _, _ -> }
 ) {
     val item = playback.currentItem ?: return
     val context = LocalContext.current
@@ -482,6 +487,14 @@ fun ExpandedNowPlayingScreen(
     val (audioState, audioActions) = rememberAudioOutputController()
     val (refreshAudioDevices, selectAudioRoute) = audioActions
     val castUi by com.applemusic.android.playback.cast.LiramuCastManager.state.collectAsState()
+    // Álbum de la canción actual (para el título de arriba y abrir el álbum al tocarlo)
+    var songAlbumId by remember(item.id) { mutableStateOf<String?>(null) }
+    var songAlbumName by remember(item.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(item.id) {
+        val info = runCatching { loadAlbumInfo(item) }.getOrNull()
+        songAlbumId = info?.first?.takeIf { it.isNotBlank() }
+        songAlbumName = info?.second?.takeIf { it.isNotBlank() }
+    }
 
     var draggingValue by remember { mutableFloatStateOf(-1f) }
     var dragAccumulated by remember { mutableFloatStateOf(0f) }
@@ -689,7 +702,7 @@ fun ExpandedNowPlayingScreen(
         val mainControlHeight = if (compactHeight) 60.dp else 76.dp
         // Portada "estilo álbum": de borde a borde arriba (detrás de la barra superior) y desvaneciéndose hacia
         // el fondo, como en la página de un álbum. Solo en teléfono vertical con la portada visible.
-        val heroMode = !twoPane && !adaptive.isTablet && centerMode == NowPlayingCenterMode.ARTWORK && !playback.isVideo
+        val heroMode = immersiveCover && !twoPane && !adaptive.isTablet && centerMode == NowPlayingCenterMode.ARTWORK && !playback.isVideo
         var heroBottomPx by remember { mutableFloatStateOf(0f) }
         val dockHeight = if (compactHeight) 46.dp else 54.dp
 
@@ -723,23 +736,34 @@ fun ExpandedNowPlayingScreen(
                         }
                     }
 
+                    // Arriba: álbum (o playlist) de donde viene la canción. En "Infinito" se muestra el álbum
+                    // de la canción en lugar de "Reproduciendo ahora". Al tocarlo se abre el álbum.
+                    val headerAlbumClickable = centerMode == NowPlayingCenterMode.ARTWORK && !isVideoContent && !isRadioStream
                     Text(
                         text = when (centerMode) {
                             NowPlayingCenterMode.LYRICS -> "Letras"
                             NowPlayingCenterMode.QUEUE -> "Cola"
                             NowPlayingCenterMode.ARTWORK -> {
-                                if (playback.isAutoplayItem) {
-                                    "Reproduciendo ahora"
-                                } else {
-                                    playback.contextTitle?.takeIf { it.isNotBlank() } ?: "Reproduciendo ahora"
-                                }
+                                val context = playback.contextTitle?.takeIf { it.isNotBlank() && !playback.isAutoplayItem }
+                                context ?: songAlbumName ?: "Reproduciendo ahora"
                             }
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = titleTint,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = headerAlbumClickable) {
+                                scope.launch {
+                                    val id = songAlbumId ?: runCatching { loadAlbumInfo(item).first }.getOrNull()
+                                    if (!id.isNullOrBlank()) {
+                                        onOpenAlbum(id, songAlbumName ?: playback.contextTitle.orEmpty(), item.artworkUrl)
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
                     )
                 }
 

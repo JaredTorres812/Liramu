@@ -676,6 +676,24 @@ private fun AppleMusicApp(
                         }
                     },
                     resolveArtistByName = homeViewModel::resolveArtistByName,
+                    immersiveCover = settingsState.immersivePlayerCover,
+                    loadAlbumInfo = { song ->
+                        val credits = runCatching { homeViewModel.loadSongCredits(song) }.getOrNull()
+                        credits?.albumId to credits?.albumName
+                    },
+                    onOpenAlbum = { albumId, albumTitle, artUrl ->
+                        showFullscreenVideo = false
+                        showNowPlaying = false
+                        playerNav.routeItem(
+                            HomeItem(
+                                id = albumId,
+                                type = "albums",
+                                title = albumTitle,
+                                subtitle = playback.currentItem?.subtitle.orEmpty(),
+                                artworkUrl = artUrl
+                            )
+                        )
+                    },
                     favoriteOverrides = favoriteOverrides,
                     loadItemStatus = homeViewModel::loadItemStatus,
                     onToggleFavorite = homeViewModel::toggleFavorite,
@@ -817,6 +835,7 @@ private fun AppleMusicApp(
             onSetLanguageOption = homeViewModel::setLanguageOption,
             onSetCrossfadeSeconds = homeViewModel::setCrossfadeSeconds,
             onSetAutoMixEnabled = homeViewModel::setAutoMixEnabled,
+            onSetImmersivePlayerCover = homeViewModel::setImmersivePlayerCover,
             onSetEqualizerEnabled = homeViewModel::setEqualizerEnabled,
             onApplyEqPreset = homeViewModel::applyEqualizerPreset,
             onSetEqBandLevel = homeViewModel::setEqualizerBandLevel,

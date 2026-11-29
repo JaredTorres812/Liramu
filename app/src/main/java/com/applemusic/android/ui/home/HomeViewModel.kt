@@ -1148,6 +1148,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         playerManager.setAudioTransitionConfig(seconds, settingsManager.state.value.autoMixEnabled)
     }
 
+    fun setImmersivePlayerCover(enabled: Boolean) = settingsManager.setImmersivePlayerCover(enabled)
+
     fun setAutoMixEnabled(enabled: Boolean) {
         settingsManager.setAutoMixEnabled(enabled)
         playerManager.setAudioTransitionConfig(settingsManager.state.value.crossfadeSeconds, enabled)

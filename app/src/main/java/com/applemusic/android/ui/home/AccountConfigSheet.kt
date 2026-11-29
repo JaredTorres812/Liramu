@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SurroundSound
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -131,6 +132,7 @@ fun AccountConfigSheet(
     onSetLanguageOption: (AppLanguageOption) -> Unit,
     onSetCrossfadeSeconds: (Int) -> Unit,
     onSetAutoMixEnabled: (Boolean) -> Unit,
+    onSetImmersivePlayerCover: (Boolean) -> Unit,
     onSetEqualizerEnabled: (Boolean) -> Unit,
     onApplyEqPreset: (Int) -> Unit,
     onSetEqBandLevel: (Int, Int) -> Unit,
@@ -328,6 +330,45 @@ fun AccountConfigSheet(
                     }
                     Text(
                         text = settings.fontOption.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    // Estilo de la portada en el reproductor grande
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Wallpaper, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(
+                            text = "Portada del reproductor",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(true to "Inmersiva", false to "Clásica").forEach { (value, label) ->
+                            val selected = settings.immersivePlayerCover == value
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSetImmersivePlayerCover(value) },
+                                label = { Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) },
+                                leadingIcon = if (selected) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                shape = CircleShape
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (settings.immersivePlayerCover) {
+                            "La portada ocupa todo lo ancho arriba y se funde con el fondo, como en la página del álbum."
+                        } else {
+                            "La portada se muestra en un cuadro con esquinas redondeadas."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

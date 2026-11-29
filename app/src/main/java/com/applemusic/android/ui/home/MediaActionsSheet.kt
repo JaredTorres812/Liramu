@@ -174,7 +174,8 @@ fun MediaActionsBottomSheet(
     val canLibrary = isSongOrVideo || isAlbum || isPlaylist
     val canAddToPlaylist = !isVideo && (isSongOrVideo || isAlbum || isPlaylist)
     val canStartStation = !isVideo && (isSongOrVideo || isArtist || typeLower.contains("station"))
-    val canQueue = !isVideo && !isArtist
+    // Desde el reproductor no se repite lo que ya está en pantalla (cola, infinito, letra).
+    val canQueue = !isVideo && !isArtist && !request.fromPlayer
     val actionCtrlTop = LocalMediaActionController.current
     val sheetScope = rememberCoroutineScope()
 
@@ -306,7 +307,8 @@ fun MediaActionsBottomSheet(
 
     val detailsGroup = buildList {
         val actionCtrl = LocalMediaActionController.current
-        val canPin = isAlbum || isPlaylist || isSongOrVideo
+        // Fijados: álbumes completos y playlists (y artistas desde su menú), no canciones.
+        val canPin = (isAlbum || isPlaylist) && !request.fromPlayer
         if (canPin && actionCtrl?.onTogglePin != null) {
             val pinnedNow = actionCtrl.isPinned(item)
             add(
@@ -332,7 +334,7 @@ fun MediaActionsBottomSheet(
                 )
             )
         }
-        if (isSong) {
+        if (isSong && !request.fromPlayer) {
             add(
                 SheetMenuEntry(
                     icon = Icons.Rounded.Lyrics,
@@ -343,6 +345,8 @@ fun MediaActionsBottomSheet(
                     }
                 )
             )
+        }
+        if (isSong) {
             add(
                 SheetMenuEntry(
                     icon = Icons.Rounded.Info,
@@ -435,7 +439,7 @@ fun MediaActionsBottomSheet(
                 )
             )
         }
-        if (canLibrary && inLibrary && !request.isOwnPlaylist && item.type != "library-playlists") {
+        if (canLibrary && inLibrary && !request.isOwnPlaylist && item.type != "library-playlists" && !request.fromPlayer) {
             add(
                 SheetMenuEntry(
                     icon = Icons.Rounded.DeleteOutline,
@@ -472,6 +476,12 @@ fun MediaActionsBottomSheet(
                     }
                 )
             )
+        }
+    }.let { entries ->
+        // Menú del reproductor: primero ir al álbum / artista, luego estación y créditos.
+        if (!request.fromPlayer) entries else {
+            val order = listOf(strings.goToAlbum, strings.goToArtist, strings.createStation, strings.viewCredits)
+            entries.sortedBy { e -> order.indexOf(e.title).let { if (it < 0) order.size else it } }
         }
     }
 
