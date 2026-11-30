@@ -2142,7 +2142,15 @@ class AppleMusicPlayerManager(
             val creds = tokenManager.getCredentials()
             // Antes, CUALQUIER error nativo (p. ej. una emisora que el SDK no soporta) marcaba el token web como
             // rechazado para siempre: todas las canciones siguientes se iban al reproductor web y, en dispositivos
-            // sin sesión web (tablet), se quedaban sin cargar. Solo se marca si el nativo nunca funcionó con este token.
+            // Si el reproductor nativo ya está reproduciendo con normalidad, ignorar errores rezagados
+            // de precarga o de la pista anterior para evitar que la canción se reinicie o retroceda 1 s.
+            val liveState = runCatching { controller.playbackState }.getOrDefault(-1)
+            val liveBuffering = runCatching { controller.isBuffering }.getOrDefault(false)
+            if (liveState == PlaybackState.PLAYING && !liveBuffering) {
+                Log.d(TAG, "Ignorando error nativo no fatal mientras ya reproduce (${error.type})")
+                return
+            }
+
             if (!(creds.hasDeveloperToken && creds.hasUserToken) && !nativeWorkedWithCurrentToken) {
                 nativeRejectedWebToken = true
                 // Recordarlo entre aperturas: si no, cada vez que se abre la app la primera canción intentaba
@@ -2157,14 +2165,27 @@ class AppleMusicPlayerManager(
                 val target = fallbackReq.container ?: fallbackReq.item
                 val isStation = target.type.contains("station", ignoreCase = true) || target.id.startsWith("ra.")
                 val nativeUsable = (creds.hasDeveloperToken && creds.hasUserToken) || nativeWorkedWithCurrentToken
-                // Error a media canción (p. ej. un corte de red): antes se reintentaba la solicitud ORIGINAL, así
-                // que la música volvía al inicio de la canción o incluso a la primera pista del álbum/playlist.
-                // Ahora se retoma la pista actual en la posición donde iba.
+                // Error a media canción (p. ej. un corte de red): primero intentar reanudar suavemente
+                // con controller.play() sin recargar la pista desde 0 (que causaba el salto atrás de 1 s).
                 val st = _state.value
-                val resumePosMs = st.positionMs.takeIf { it > 3_000L } ?: 0L
+                val elapsedSinceUpdate = (SystemClock.elapsedRealtime() - st.positionUpdatedAtElapsedMs).coerceIn(0L, 1_500L)
+                val estPosMs = (st.positionMs + if (st.isPlaying) elapsedSinceUpdate else 0L)
+                val resumePosMs = estPosMs.takeIf { it > 3_000L } ?: 0L
                 val currentQueueIndex = runCatching { controller.playbackQueueIndex }.getOrDefault(-1)
                 if (nativeUsable && !isStation && resumePosMs > 0L && nativeMidSongRetries < 3) {
                     nativeMidSongRetries++
+                    if (nativeMidSongRetries == 1 && userIntentPlaying) {
+                        Log.w(TAG, "Hipo a media canción: intentando reanudar sin recargar")
+                        mainHandler.postDelayed({
+                            if (pendingRequest === fallbackReq && !usingWebEngine && userIntentPlaying) {
+                                val ctrl = nativeController
+                                if (ctrl != null && ctrl.playbackState != PlaybackState.PLAYING) {
+                                    runCatching { ctrl.play() }
+                                }
+                            }
+                        }, 450L)
+                        return
+                    }
                     val resumeReq = if (fallbackReq.container != null && !fallbackReq.shuffle && currentQueueIndex >= 0) {
                         fallbackReq.copy(startIndex = currentQueueIndex)
                     } else if (st.currentItem != null) {
@@ -2179,6 +2200,11 @@ class AppleMusicPlayerManager(
                     _state.update { it.copy(isBuffering = true) }
                     mainHandler.postDelayed({
                         if (pendingRequest === fallbackReq && !usingWebEngine) {
+                            val liveCtrl = nativeController
+                            if (liveCtrl?.playbackState == PlaybackState.PLAYING) {
+                                pendingResumeSeekMs = -1L
+                                return@postDelayed
+                            }
                             pendingRequest = resumeReq
                             val ctrl = ensureNativeController()
                             if (ctrl == null || !prepareNative(ctrl, resumeReq)) {
@@ -2193,12 +2219,14 @@ class AppleMusicPlayerManager(
                     Log.w(TAG, "Reintentando la canción con el motor nativo")
                     mainHandler.postDelayed({
                         if (pendingRequest === fallbackReq && !usingWebEngine) {
+                            val liveCtrl = nativeController
+                            if (liveCtrl?.playbackState == PlaybackState.PLAYING) return@postDelayed
                             val ctrl = ensureNativeController()
                             if (ctrl == null || !prepareNative(ctrl, fallbackReq)) {
                                 playViaWebMusicKit(fallbackReq)
                             }
                         }
-                    }, 350L)
+                    }, 450L)
                     return
                 }
                 // Si el token web no sirve en SDK nativo, pasar sin fricción a MusicKit JS Widevine
@@ -2616,29 +2644,29 @@ class AppleMusicPlayerManager(
                 } catch (e) {}
                 setInterval(emit, 1000);
                 setInterval(emitTime, 250);
-                // Vigilancia suave de cortes/trabones en WebView: si el usuario no pausó y el audio se congeló > 6 s, reanudar sin reiniciar desde 0.
+                // Vigilancia suave de cortes reales en WebView: no interrumpir buffering normal (state 8) y esperar 14 s antes de intervenir.
                 window.__amLastProgressAt = Date.now();
                 window.__amLastRecoverAt = 0;
                 setInterval(function() {
                   try {
                     if (window.__amUserPaused || window.__amSwitchingQueue || !mk.nowPlayingItem) return;
                     var now = Date.now();
-                    if ((now - window.__amLastRecoverAt) < 10000) return;
+                    if ((now - window.__amLastRecoverAt) < 16000) return;
                     var stalledPlaying = (mk.isPlaying === true || mk.playbackState === 2) &&
-                      window.__amLastPosMs > 1000 && (now - window.__amLastProgressAt) > 6500;
-                    var unexpectedPause = (mk.playbackState === 3 || mk.playbackState === 8) &&
-                      (now - window.__amLastProgressAt) > 6500;
+                      window.__amLastPosMs > 2000 && (now - window.__amLastProgressAt) > 14000;
+                    var unexpectedPause = (mk.playbackState === 3) &&
+                      (now - window.__amLastProgressAt) > 10000;
                     if (stalledPlaying || unexpectedPause) {
                       window.__amLastRecoverAt = now;
                       var resumeSec = Math.max(0, (window.__amLastPosMs || 0) / 1000);
                       mk.play().then(function() {
-                        if (resumeSec > 2 && mk.currentPlaybackTime < 1.5) {
+                        if (resumeSec > 3 && mk.currentPlaybackTime < 1.0) {
                           try { mk.seekToTime(resumeSec); } catch (e) {}
                         }
                       }).catch(function() {});
                     }
                   } catch (e) {}
-                }, 3000);
+                }, 4000);
                 serializeQueue();
                 AMPlayerBridge.onReady();
               }

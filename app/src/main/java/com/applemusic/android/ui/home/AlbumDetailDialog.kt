@@ -150,6 +150,14 @@ fun AlbumDetailDialog(
         loading = false
     }
 
+    LaunchedEffect(seed.id) {
+        com.applemusic.android.data.repository.MediaDetailLiveBus.updates.collect { updated ->
+            if (updated.id == seed.id || updated.id == detail?.id) {
+                detail = updated
+            }
+        }
+    }
+
     val isLibraryAlbum = detail != null && !detail!!.isPlaylist &&
         (detail!!.type.startsWith("library-") || seed.type.startsWith("library-") || seed.id.startsWith("l."))
     val fullCatalogId = detail?.catalogId?.takeIf { it.isNotBlank() && !it.startsWith("l.") }

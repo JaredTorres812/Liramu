@@ -31,6 +31,9 @@ import com.applemusic.android.data.web.WebHomeParser
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -44,6 +47,16 @@ import java.time.Year
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
+
+/** Bus ligero para actualizar playlists largas en tiempo real conforme llegan las páginas restantes. */
+object MediaDetailLiveBus {
+    private val _updates = MutableSharedFlow<AlbumDetail>(extraBufferCapacity = 16)
+    val updates = _updates.asSharedFlow()
+
+    fun emit(detail: AlbumDetail) {
+        _updates.tryEmit(detail)
+    }
+}
 
 data class HomeFeedResult(
     val mode: ConnectionMode,
@@ -772,9 +785,11 @@ class HomeRepository(
             }
             readDiskCache("detail_v4_$cacheKey", ttlMs)?.let { cachedJson ->
                 runCatching { AlbumDetail.parse(cachedJson) }.getOrNull()?.let { parsed ->
-                    val complete = enrichPlaylistTracks(parsed, isPlaylist)
-                    detailCache[cacheKey] = CachedEntry(complete, System.currentTimeMillis(), isLibrary = isLibrary)
-                    return complete
+                    detailCache[cacheKey] = CachedEntry(parsed, System.currentTimeMillis(), isLibrary = isLibrary)
+                    if (!parsed.nextTracksUrl.isNullOrBlank()) {
+                        launchBackgroundTrackEnrichment(cacheKey, parsed, isPlaylist, isLibrary)
+                    }
+                    return parsed
                 }
             }
         }
@@ -811,11 +826,39 @@ class HomeRepository(
                 )
             }
         }
-        // Recorrer todas las páginas `next` de pistas para que Canciones favoritas y playlists largas traigan TODO.
-        detail = enrichPlaylistTracks(detail, isPlaylist)
+        // Devolver de inmediato la primera página (primeras ~100 pistas) para que las playlists abran al instante,
+        // y descargar las páginas restantes (`next`) en segundo plano sin bloquear la UI.
         writeDiskCache("detail_v4_$cacheKey", body)
         detailCache[cacheKey] = CachedEntry(detail, System.currentTimeMillis(), isLibrary = isLibrary)
+        if (!detail.nextTracksUrl.isNullOrBlank()) {
+            launchBackgroundTrackEnrichment(cacheKey, detail, isPlaylist, isLibrary)
+        }
         return detail
+    }
+
+    private val backgroundEnrichScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
+    private val activeEnrichKeys = ConcurrentHashMap.newKeySet<String>()
+
+    private fun launchBackgroundTrackEnrichment(
+        cacheKey: String,
+        initial: AlbumDetail,
+        isPlaylist: Boolean,
+        isLibrary: Boolean
+    ) {
+        if (!activeEnrichKeys.add(cacheKey)) return
+        backgroundEnrichScope.launch {
+            try {
+                val complete = enrichPlaylistTracks(initial, isPlaylist)
+                if (complete.tracks.size > initial.tracks.size) {
+                    detailCache[cacheKey] = CachedEntry(complete, System.currentTimeMillis(), isLibrary = isLibrary)
+                    MediaDetailLiveBus.emit(complete)
+                }
+            } finally {
+                activeEnrichKeys.remove(cacheKey)
+            }
+        }
     }
 
     /** Descarga todas las páginas restantes (`next`) de pistas en playlists / Canciones favoritas / álbumes largos. */
