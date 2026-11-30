@@ -706,11 +706,12 @@ fun ExpandedNowPlayingScreen(
         val twoPane = adaptive.useTwoPane
         val compactHeight = adaptive.isCompactHeight
         val mainControlHeight = if (compactHeight) 60.dp else 76.dp
-        // Portada inmersiva estilo Apple Music (de borde superior a título) cuando la canción tiene video
-        // animado; para portadas fijas (1:1) se muestra la tarjeta elevada completa sin recortes.
+        // Portada inmersiva estilo Apple Music (de borde superior a título) únicamente para videos verticales
+        // (3:4); los videos cuadrados (1:1) y portadas fijas se muestran completos en la tarjeta elevada sin recortes.
+        val isTallMotion = !motionCoverUrl.isNullOrBlank() && motionAspect < 0.92f
         val heroMode = immersiveCover && !twoPane && !adaptive.isTablet &&
             centerMode == NowPlayingCenterMode.ARTWORK && !playback.isVideo &&
-            !motionCoverUrl.isNullOrBlank()
+            isTallMotion
         var heroTopPx by remember { mutableFloatStateOf(0f) }
         var heroBottomPx by remember { mutableFloatStateOf(0f) }
         val dockHeight = if (compactHeight) 46.dp else 54.dp
@@ -1564,59 +1565,63 @@ fun ExpandedNowPlayingScreen(
             val heroCoverUrl = remember(item.artworkUrl) {
                 item.artworkUrl?.replace(Regex("/\\d+x\\d+([a-zA-Z]*)\\."), "/1200x1200$1.")
             }
-            val heroHeight = with(density) { heroBottomPx.coerceAtLeast(0f).toDp() } + 8.dp
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(heroHeight)
-                    .graphicsLayer {
-                        translationX = artworkOffsetX
-                        compositingStrategy = CompositingStrategy.Offscreen
-                    }
-                    .drawWithContent {
-                        drawContent()
-                        // Fundido suave solo en el tramo inferior para integrarse con el fondo justo antes del título.
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0f to Color.Black,
-                                0.68f to Color.Black,
-                                0.88f to Color.Black.copy(alpha = 0.28f),
-                                1f to Color.Transparent
-                            ),
-                            blendMode = BlendMode.DstIn
-                        )
-                    }
-            ) {
-                if (!heroCoverUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = heroCoverUrl,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        alignment = Alignment.TopCenter,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                if (!motionCoverUrl.isNullOrBlank()) {
-                    MotionArtworkVideo(
-                        videoUrl = motionCoverUrl,
-                        isActive = centerMode == NowPlayingCenterMode.ARTWORK && playback.isPlaying,
-                        fitInside = false,
-                        onVideoAspect = { motionAspect = it },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                // Velo superior muy sutil para mantener legibles los botones de cabecera sin cortar la portada.
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val maxAllowedHeight = with(density) { heroBottomPx.coerceAtLeast(0f).toDp() } + 8.dp
+                val naturalTallHeight = maxWidth / motionAspect.coerceIn(0.65f, 0.92f)
+                val heroHeight = minOf(maxAllowedHeight, naturalTallHeight)
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Black.copy(alpha = 0.38f),
-                                0.14f to Color.Black.copy(alpha = 0.12f),
-                                0.26f to Color.Transparent
+                        .fillMaxWidth()
+                        .height(heroHeight)
+                        .graphicsLayer {
+                            translationX = artworkOffsetX
+                            compositingStrategy = CompositingStrategy.Offscreen
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            // Fundido suave solo en el tramo inferior para integrarse con el fondo justo antes del título.
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.Black,
+                                    0.68f to Color.Black,
+                                    0.88f to Color.Black.copy(alpha = 0.28f),
+                                    1f to Color.Transparent
+                                ),
+                                blendMode = BlendMode.DstIn
                             )
+                        }
+                ) {
+                    if (!heroCoverUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = heroCoverUrl,
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.TopCenter,
+                            modifier = Modifier.fillMaxSize()
                         )
-                )
+                    }
+                    if (!motionCoverUrl.isNullOrBlank()) {
+                        MotionArtworkVideo(
+                            videoUrl = motionCoverUrl,
+                            isActive = centerMode == NowPlayingCenterMode.ARTWORK && playback.isPlaying,
+                            fitInside = false,
+                            onVideoAspect = { motionAspect = it },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    // Velo superior muy sutil para mantener legibles los botones de cabecera sin cortar la portada.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to Color.Black.copy(alpha = 0.38f),
+                                    0.14f to Color.Black.copy(alpha = 0.12f),
+                                    0.26f to Color.Transparent
+                                )
+                            )
+                    )
+                }
             }
         }
 
