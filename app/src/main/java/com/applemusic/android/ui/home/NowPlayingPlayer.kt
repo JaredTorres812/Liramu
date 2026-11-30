@@ -2075,23 +2075,12 @@ fun ExpandedNowPlayingScreen(
                                         tint = titleTint,
                                         modifier = Modifier.size(20.dp)
                                     )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Dolby Atmos",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White
-                                        )
-                                        Text(
-                                            text = playback.dolbyCapabilities.summaryLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (playback.dolbyCapabilities.isDolbyAtmosSupported) {
-                                                titleTint
-                                            } else {
-                                                Color.White.copy(alpha = 0.65f)
-                                            }
-                                        )
-                                    }
+                                    Text(
+                                        text = "Dolby Atmos",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
                                 }
 
                                 Row(
@@ -2121,16 +2110,6 @@ fun ExpandedNowPlayingScreen(
                                         }
                                     }
                                 }
-
-                                Text(
-                                    text = if (playback.usingWebPlayback && playback.atmosMode != AtmosPreferenceMode.OFF) {
-                                        "Esta canción suena con el respaldo web (sin Atmos). Atmos requiere el motor nativo con sesión iniciada."
-                                    } else {
-                                        "Atmos usa el motor nativo (E-AC-3 JOC) con respaldo web automático."
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.65f)
-                                )
                             }
                         }
                     }

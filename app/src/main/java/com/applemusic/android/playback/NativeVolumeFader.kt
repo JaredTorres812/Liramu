@@ -68,8 +68,8 @@ internal class NativeVolumeFader(context: Context, private val handler: Handler)
                     return
                 }
                 val t = ((SystemClock.elapsedRealtime() - start).toFloat() / total).coerceIn(0f, 1f)
-                // Curva suave (más lenta al principio) para que no se note el escalón del volumen.
-                val eased = t * t
+                // Curva coseno suave (tipo Apple Music) para transición musical sin cortes bruscos.
+                val eased = ((1.0 - kotlin.math.cos(t.toDouble() * Math.PI)) * 0.5).toFloat()
                 setIndex((from * (1f - eased)).roundToInt())
                 if (t >= 1f) {
                     runner = null
@@ -101,7 +101,7 @@ internal class NativeVolumeFader(context: Context, private val handler: Handler)
                     return
                 }
                 val t = ((SystemClock.elapsedRealtime() - start).toFloat() / total).coerceIn(0f, 1f)
-                val eased = 1f - (1f - t) * (1f - t)
+                val eased = ((1.0 - kotlin.math.cos(t.toDouble() * Math.PI)) * 0.5).toFloat()
                 setIndex((from + (target - from) * eased).roundToInt())
                 if (t >= 1f) {
                     runner = null

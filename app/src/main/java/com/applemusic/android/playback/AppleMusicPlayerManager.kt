@@ -207,13 +207,15 @@ class AppleMusicPlayerManager(
                 val estPos = st.positionMs + elapsedSinceUpdate
                 val remaining = st.durationMs - estPos
                 val trackKey = "${st.switchKeyToken()}_${cur?.id.orEmpty()}"
-                val hasNext = st.queuePosition in 0 until st.queueItems.lastIndex || st.autoplayEnabled
+                val nativeCanNext = !usingWebEngine && (nativeController?.canSkipToNextItem() == true)
+                val hasNext = nativeCanNext || st.queuePosition in 0 until st.queueItems.lastIndex || st.autoplayEnabled
                 val sleepAtEndOfThisTrack = sleepTimerEndOfTrackTrackId != null && sleepTimerEndOfTrackTrackId == cur?.id
                 if (hasNext && !sleepAtEndOfThisTrack && remaining in 350L..fadeWindowMs && lastAutoCrossfadeTrackKey != trackKey) {
                     lastAutoCrossfadeTrackKey = trackKey
-                    // El fundido ocupa toda la ventana elegida (antes se limitaba a 4,2 s).
-                    val fadeMs = (remaining - 250L).coerceIn(600L, 12_000L)
-                    val fadeInMs = minOf(fadeMs, 2_000L)
+                    // Estilo Apple Music: desvanecido de salida (60%) → cambio inmediato sin silencio → subida suave (45%) al iniciar la siguiente pista.
+                    val usableMs = (remaining - 200L).coerceIn(700L, 12_000L)
+                    val fadeOutMs = (usableMs * 0.62f).toLong().coerceIn(600L, 7_500L)
+                    val fadeInMs = (fadeWindowMs * 0.48f).toLong().coerceIn(700L, 4_500L)
                     _state.update { it.copy(isTransitioning = true) }
                     if (usingWebEngine) {
                         evalWebJs(
@@ -222,26 +224,32 @@ class AppleMusicPlayerManager(
                               try {
                                 var mk = MusicKit.getInstance();
                                 if (!mk || !mk.isPlaying) return;
-                                if (window.__amFadeOut) await window.__amFadeOut(mk, $fadeMs);
+                                if (window.__amFadeOut) await window.__amFadeOut(mk, $fadeOutMs);
                                 await mk.skipToNextItem();
+                                // Esperar brevemente a que la nueva canción empiece a sonar antes de subir el volumen.
+                                var waited = 0;
+                                while (waited < 700 && (!mk.isPlaying || mk.currentPlaybackTime <= 0.05)) {
+                                  await new Promise(function(r){ setTimeout(r, 50); });
+                                  waited += 50;
+                                }
                                 if (window.__amFadeIn) window.__amFadeIn(mk, $fadeInMs);
                               } catch (e) {}
                             })();
                             """.trimIndent()
                         )
                     } else if (nativeFader.canFade()) {
-                        // Antes este caso solo saltaba si faltaban <= 1,4 s, pero se evaluaba una sola vez
-                        // con ~5 s restantes, así que el crossfade nativo nunca hacía nada.
-                        nativeFader.fadeOut(fadeMs) {
+                        nativeFader.fadeOut(fadeOutMs) {
                             val now = _state.value
                             val stillSameTrack = "${now.switchKeyToken()}_${now.currentItem?.id.orEmpty()}" == trackKey
                             if (stillSameTrack) {
+                                scheduleNativeFadeInOnNextTrack(fadeInMs)
                                 nativeController?.let { ctrl -> if (ctrl.canSkipToNextItem()) ctrl.skipToNextItem() }
+                            } else {
+                                nativeFader.fadeIn(fadeInMs)
                             }
-                            nativeFader.fadeIn(fadeInMs)
                         }
                     }
-                    mainHandler.postDelayed({ _state.update { it.copy(isTransitioning = false) } }, fadeMs + fadeInMs)
+                    mainHandler.postDelayed({ _state.update { it.copy(isTransitioning = false) } }, fadeOutMs + fadeInMs + 400L)
                 }
             }
             // Reproductor web oculto sin uso mientras suena el nativo: liberarlo tras 45 s.
@@ -1931,6 +1939,34 @@ class AppleMusicPlayerManager(
         }
     }
 
+    private var pendingNativeFadeInMs: Long = 0L
+    private var pendingNativeFadeInFallback: Runnable? = null
+
+    private fun scheduleNativeFadeInOnNextTrack(fadeInMs: Long) {
+        pendingNativeFadeInFallback?.let { mainHandler.removeCallbacks(it) }
+        pendingNativeFadeInMs = fadeInMs
+        val fallback = Runnable {
+            val ms = pendingNativeFadeInMs
+            if (ms > 0L) {
+                pendingNativeFadeInMs = 0L
+                pendingNativeFadeInFallback = null
+                nativeFader.fadeIn(ms)
+            }
+        }
+        pendingNativeFadeInFallback = fallback
+        mainHandler.postDelayed(fallback, 1_100L)
+    }
+
+    private fun consumePendingNativeFadeIn() {
+        val ms = pendingNativeFadeInMs
+        if (ms > 0L) {
+            pendingNativeFadeInMs = 0L
+            pendingNativeFadeInFallback?.let { mainHandler.removeCallbacks(it) }
+            pendingNativeFadeInFallback = null
+            nativeFader.fadeIn(ms)
+        }
+    }
+
     private val nativeListener = object : MediaPlayerController.Listener {
         override fun onPlaybackStateChanged(controller: MediaPlayerController, previousState: Int, currentState: Int) {
             if (currentState == PlaybackState.PLAYING) {
@@ -2007,6 +2043,7 @@ class AppleMusicPlayerManager(
                 } else {
                     // Canción distinta: construir el ítem desde cero. Antes se copiaba el anterior y
                     // quedaban el id y la portada viejos (portada congelada al saltar de canción).
+                    consumePendingNativeFadeIn()
                     state.copy(
                         currentItem = HomeItem(
                             id = newId,
@@ -2249,11 +2286,13 @@ class AppleMusicPlayerManager(
                       if (window.__amFadeTimer) { clearInterval(window.__amFadeTimer); window.__amFadeTimer = null; }
                       var startVol = (typeof mk.volume === 'number' && mk.volume > 0.05) ? mk.volume : 1.0;
                       window.__amBaseVol = startVol;
-                      var steps = Math.max(3, Math.round((ms || 100) / 18));
+                      var steps = Math.max(4, Math.round((ms || 100) / 18));
                       var step = 0;
                       window.__amFadeTimer = setInterval(function() {
                         step++;
-                        try { mk.volume = Math.max(0.01, startVol * (1 - step / steps)); } catch (e) {}
+                        var t = Math.min(1, step / steps);
+                        var eased = 0.5 * (1 - Math.cos(t * Math.PI));
+                        try { mk.volume = Math.max(0.01, startVol * (1 - eased)); } catch (e) {}
                         if (step >= steps) {
                           clearInterval(window.__amFadeTimer);
                           window.__amFadeTimer = null;
@@ -2272,7 +2311,9 @@ class AppleMusicPlayerManager(
                     var step = 0;
                     window.__amFadeTimer = setInterval(function() {
                       step++;
-                      try { mk.volume = Math.min(target, target * (step / steps)); } catch (e) {}
+                      var t = Math.min(1, step / steps);
+                      var eased = 0.5 * (1 - Math.cos(t * Math.PI));
+                      try { mk.volume = Math.min(target, Math.max(0.02, target * eased)); } catch (e) {}
                       if (step >= steps) {
                         clearInterval(window.__amFadeTimer);
                         window.__amFadeTimer = null;

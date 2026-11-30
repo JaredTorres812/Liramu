@@ -18,6 +18,7 @@ import com.applemusic.android.data.model.MediaDetailsParser
 import com.applemusic.android.data.model.MediaResource
 import com.applemusic.android.data.model.RecommendationResource
 import com.applemusic.android.data.model.ReplayPeriodOption
+import com.applemusic.android.data.model.ReplayRankedItem
 import com.applemusic.android.data.model.ReplaySummary
 import com.applemusic.android.data.model.SocialProfileDetail
 import com.applemusic.android.data.model.SongCreditsDetail
@@ -1279,13 +1280,49 @@ class HomeRepository(
         Log.d(TAG, "Replay years=$years target=$resolvedYear month=${resolvedMonth?.id} months=${months.size} ok=${detailBody != null}")
         if (detailBody == null) return@coroutineScope null
 
-        ReplaySummary.parseSummaryDetail(
+        val parsed = ReplaySummary.parseSummaryDetail(
             body = detailBody,
             availableYears = years,
             availableMonths = months,
             requestedYear = resolvedYear,
             requestedMonth = resolvedMonth?.month
-        )
+        ) ?: return@coroutineScope null
+
+        // Si es Replay anual completo y el resumen devolvió menos de 100 canciones,
+        // completar hasta 100 usando la playlist oficial de Replay (ya ordenada del #1 al #100).
+        val replayPlaylist = parsed.playlist
+        if (parsed.selectedMonth == null && replayPlaylist != null && parsed.topSongs.size < 100) {
+            val playlistTracks = runCatching { loadMediaDetail(replayPlaylist)?.tracks }.getOrNull().orEmpty()
+            if (playlistTracks.isNotEmpty()) {
+                val existingKeys = HashSet<String>(parsed.topSongs.size * 2)
+                parsed.topSongs.forEach { entry ->
+                    existingKeys += entry.item.id
+                    entry.item.catalogId?.let { existingKeys += it }
+                }
+                val merged = ArrayList<ReplayRankedItem>(100).apply { addAll(parsed.topSongs) }
+                for (tr in playlistTracks) {
+                    if (merged.size >= 100) break
+                    val cat = tr.catalogId?.takeIf { it.isNotBlank() }
+                    if (tr.id in existingKeys || (cat != null && cat in existingKeys)) continue
+                    existingKeys += tr.id
+                    if (cat != null) existingKeys += cat
+                    merged += ReplayRankedItem(
+                        item = HomeItem(
+                            id = tr.id,
+                            type = tr.type,
+                            title = tr.title,
+                            subtitle = tr.artistName,
+                            artworkUrl = tr.artworkUrl,
+                            catalogId = cat
+                        ),
+                        playCount = 0,
+                        listenTimeMinutes = 0
+                    )
+                }
+                return@coroutineScope parsed.copy(topSongs = merged)
+            }
+        }
+        parsed
     }
 
     /** Carga el perfil social de un amigo y sus playlists compartidas. */

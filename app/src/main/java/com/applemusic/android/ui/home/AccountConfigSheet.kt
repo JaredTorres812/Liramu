@@ -481,19 +481,6 @@ fun AccountConfigSheet(
                                 }
                             }
                         }
-                        Text(
-                            text = if (dolbyCapabilities.isDolbyAtmosSupported) {
-                                if (strings.isEnglish) {
-                                    "Compatible hardware detected (${dolbyCapabilities.summaryLabel})."
-                                } else {
-                                    "Hardware compatible detectado (${dolbyCapabilities.summaryLabel})."
-                                }
-                            } else {
-                                strings.atmosDescStandard
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
 
                     // Crossfade (0..12s)
