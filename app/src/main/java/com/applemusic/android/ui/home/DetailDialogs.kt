@@ -1595,7 +1595,43 @@ fun SocialProfileDialog(
                             fontWeight = FontWeight.Bold
                         )
                         current.handle?.takeIf { it.isNotBlank() }?.let { h ->
-                            Text("@$h", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("@${h.removePrefix("@")}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (current.followers.isNotEmpty() || current.following.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (current.followers.isNotEmpty()) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = "${current.followers.size}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        Text(
+                                            text = "Seguidores",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                if (current.following.isNotEmpty()) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = "${current.following.size}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        Text(
+                                            text = "Siguiendo",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
                         }
                         if (current.topGenres.isNotEmpty()) {
                             Text(
@@ -1609,14 +1645,40 @@ fun SocialProfileDialog(
                     }
                 }
 
+                if (current.listeningTo.isNotEmpty()) {
+                    item {
+                        DetailCarouselRow("Escuchando", current.listeningTo.take(20), onNavigateItem)
+                    }
+                }
+
                 if (current.sharedPlaylists.isNotEmpty()) {
                     item {
-                        DetailCarouselRow("Playlists compartidas", current.sharedPlaylists, onNavigateItem)
+                        DetailCarouselRow(
+                            title = if (seed.id == "me") "Playlists" else "Playlists compartidas",
+                            items = current.sharedPlaylists,
+                            onClick = onNavigateItem
+                        )
                     }
-                } else {
+                }
+
+                if (current.following.isNotEmpty()) {
+                    item {
+                        DetailCarouselRow("Siguiendo", current.following, onNavigateItem)
+                    }
+                }
+
+                if (current.followers.isNotEmpty()) {
+                    item {
+                        DetailCarouselRow("Seguidores", current.followers, onNavigateItem)
+                    }
+                }
+
+                if (current.listeningTo.isEmpty() && current.sharedPlaylists.isEmpty() &&
+                    current.followers.isEmpty() && current.following.isEmpty()
+                ) {
                     item {
                         Text(
-                            text = "Este perfil no tiene playlists públicas visibles.",
+                            text = "Este perfil no tiene actividad pública visible.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 24.dp)

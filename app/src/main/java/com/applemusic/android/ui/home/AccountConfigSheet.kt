@@ -132,6 +132,7 @@ fun AccountConfigSheet(
     onSetLanguageOption: (AppLanguageOption) -> Unit,
     onSetCrossfadeSeconds: (Int) -> Unit,
     onSetAutoMixEnabled: (Boolean) -> Unit,
+    onSetSoundCheckEnabled: (Boolean) -> Unit = {},
     onSetImmersivePlayerCover: (Boolean) -> Unit,
     onSetEqualizerEnabled: (Boolean) -> Unit,
     onApplyEqPreset: (Int) -> Unit,
@@ -143,6 +144,7 @@ fun AccountConfigSheet(
     loadListeningHistory: suspend () -> List<HomeItem>,
     onPlayHistoryItem: (HomeItem) -> Unit,
     onOpenReplay: () -> Unit,
+    onOpenMyProfile: () -> Unit = {},
     onDismiss: () -> Unit,
     onSignInWithAppleMusic: () -> Unit,
     onSignOut: () -> Unit
@@ -205,6 +207,10 @@ fun AccountConfigSheet(
                 mode = mode,
                 credentials = credentials,
                 profile = settings.userProfile,
+                onOpenProfile = {
+                    onDismiss()
+                    onOpenMyProfile()
+                },
                 onSignInWithAppleMusic = {
                     onDismiss()
                     onSignInWithAppleMusic()
@@ -548,6 +554,39 @@ fun AccountConfigSheet(
                         )
                     }
 
+                    // Normalizar audio (Sound Check)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onSetSoundCheckEnabled(!settings.soundCheckEnabled) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (strings.isEnglish) "Sound Check" else "Normalizar audio",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (strings.isEnglish) {
+                                    "Automatically adjust volume to keep songs at a consistent level."
+                                } else {
+                                    "Ajusta el volumen de las canciones para mantener un nivel uniforme."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.soundCheckEnabled,
+                            onCheckedChange = onSetSoundCheckEnabled
+                        )
+                    }
+
                     // Ecualizador real de sistema
                     val eq = settings.equalizer
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -746,6 +785,7 @@ private fun SettingsAccountHeaderCard(
     mode: ConnectionMode,
     credentials: AppleMusicCredentials,
     profile: com.applemusic.android.data.settings.UserAccountProfile?,
+    onOpenProfile: () -> Unit,
     onSignInWithAppleMusic: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -758,7 +798,12 @@ private fun SettingsAccountHeaderCard(
     ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(enabled = credentials.hasWebSession || credentials.hasUserToken, onClick = onOpenProfile)
+                    .padding(vertical = 4.dp)
             ) {
                 Surface(
                     shape = CircleShape,

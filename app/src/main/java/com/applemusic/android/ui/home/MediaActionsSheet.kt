@@ -80,6 +80,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -535,38 +536,53 @@ fun MediaActionsBottomSheet(
         }
     }
 
-    val playerAccent = request.accentColor
-    val sheetBgColor = if (playerAccent != null) {
-        lerp(Color(0xFF101210), playerAccent, 0.34f)
-    } else {
-        Color(0xFF1C1C1E)
+    val cs = MaterialTheme.colorScheme
+    val isLightMode = cs.background.luminance() > 0.5f
+    var extractedArtworkColor by remember(item.id, item.artworkUrl) { mutableStateOf<Color?>(null) }
+    LaunchedEffect(item.id, item.artworkUrl) {
+        val url = item.artworkUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val dominant = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val req = coil.request.ImageRequest.Builder(context)
+                    .data(url)
+                    .size(64)
+                    .allowHardware(false)
+                    .build()
+                val res = coil.Coil.imageLoader(context).execute(req)
+                (res as? coil.request.SuccessResult)?.drawable?.let { extractVibrantDominantColor(it) }
+            }.getOrNull()
+        }
+        if (dominant != null) extractedArtworkColor = dominant
     }
-    val cardBgColor = if (playerAccent != null) {
-        lerp(Color(0xFF151815), playerAccent, 0.48f)
-    } else {
-        Color(0xFF2C2C2E)
+
+    val coverColor = request.accentColor
+        ?: extractedArtworkColor
+        ?: parseHexColor(item.bgColorHex)?.takeIf { it.luminance() in 0.05f..0.90f }
+
+    val sheetBgColor = when {
+        coverColor != null && isLightMode -> lerp(cs.surfaceContainerLow, coverColor, 0.18f)
+        coverColor != null -> lerp(Color(0xFF121216), coverColor, 0.34f)
+        else -> cs.surfaceContainerLow
     }
-    val badgeBgColor = if (playerAccent != null) {
-        lerp(Color(0xFF1D221D), playerAccent, 0.62f)
-    } else {
-        Color(0xFF3A3A3C)
+    val cardBgColor = when {
+        coverColor != null && isLightMode -> lerp(Color.White, coverColor, 0.10f)
+        coverColor != null -> lerp(Color(0xFF1C1C22), coverColor, 0.42f)
+        else -> cs.surfaceContainerHigh
     }
-    val highlightBgColor = if (playerAccent != null) {
-        lerp(playerAccent, Color.White, 0.56f)
-    } else {
-        Color(0xFFFA243C)
+    val badgeBgColor = when {
+        coverColor != null && isLightMode -> lerp(cs.surfaceContainerHighest, coverColor, 0.18f)
+        coverColor != null -> lerp(Color(0xFF282830), coverColor, 0.52f)
+        else -> cs.surfaceContainerHighest
     }
-    val highlightFgColor = if (playerAccent != null) {
-        lerp(playerAccent, Color.Black, 0.84f)
-    } else {
-        Color.White
-    }
-    val primaryTextColor = Color.White
-    val titleColor = if (playerAccent != null) lerp(playerAccent, Color.White, 0.66f) else Color.White
-    val mutedTextColor = if (playerAccent != null) Color.White.copy(alpha = 0.76f) else Color(0xFF98989F)
-    val handleColor = if (playerAccent != null) titleColor.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.28f)
-    val destructiveTextColor = if (playerAccent != null) Color(0xFFFFB4AB) else Color(0xFFFF453A)
-    val destructiveBadgeColor = if (playerAccent != null) Color(0xFF5C1E1B) else Color(0x33FF453A)
+    val highlightBgColor = cs.primary
+    val highlightFgColor = cs.onPrimary
+    val primaryTextColor = if (isLightMode) cs.onSurface else Color.White
+    val titleColor = if (isLightMode) cs.onSurface else Color.White
+    val mutedTextColor = if (isLightMode) cs.onSurfaceVariant else Color.White.copy(alpha = 0.74f)
+    val handleColor = if (isLightMode) cs.onSurfaceVariant.copy(alpha = 0.36f) else Color.White.copy(alpha = 0.30f)
+    val destructiveTextColor = if (isLightMode) cs.error else Color(0xFFFF6B63)
+    val destructiveBadgeColor = if (isLightMode) cs.errorContainer else Color(0x33FF453A)
+    val playerAccent = coverColor
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -982,7 +998,7 @@ fun AddToPlaylistBottomSheet(
     item: HomeItem,
     loadPlaylists: suspend () -> List<HomeItem>,
     onSelectPlaylist: (playlistId: String, playlistTitle: String) -> Unit,
-    onCreatePlaylist: (name: String) -> Unit,
+    onCreatePlaylist: (name: String, coverUri: android.net.Uri?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1138,23 +1154,72 @@ fun AddToPlaylistBottomSheet(
 
     if (showCreateDialog) {
         var newName by remember { mutableStateOf("") }
+        var coverUri by remember { mutableStateOf<android.net.Uri?>(null) }
+        val photoPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+            contract = androidx.activity.result.contract.ActivityResultContracts.GetContent()
+        ) { uri ->
+            if (uri != null) coverUri = uri
+        }
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
             title = { Text("Nueva playlist") },
             text = {
-                OutlinedTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    label = { Text("Nombre de la playlist") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .size(116.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { photoPicker.launch("image/*") }
+                    ) {
+                        if (coverUri != null) {
+                            coil.compose.AsyncImage(
+                                model = coverUri,
+                                contentDescription = "Portada de playlist",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxWidth().height(116.dp)
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Elegir foto",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Foto",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("Nombre de la playlist") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 Button(
                     enabled = newName.trim().isNotEmpty(),
                     onClick = {
-                        onCreatePlaylist(newName.trim())
+                        onCreatePlaylist(newName.trim(), coverUri)
                         showCreateDialog = false
                         onDismiss()
                     }

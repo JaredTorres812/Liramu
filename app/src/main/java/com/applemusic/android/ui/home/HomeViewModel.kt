@@ -1076,10 +1076,28 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createPlaylistAndAdd(name: String, item: HomeItem?) {
+    fun createPlaylistAndAdd(name: String, item: HomeItem?, coverUri: android.net.Uri? = null) {
         viewModelScope.launch {
-            val ok = runCatching { repository.createPlaylistWithItem(name, item) }.getOrDefault(false)
-            if (ok) {
+            val createdId = runCatching { repository.createPlaylistWithItem(name, item) }.getOrNull()
+            if (createdId != null) {
+                if (coverUri != null && createdId.isNotBlank()) {
+                    val ctx = getApplication<Application>()
+                    val key = com.applemusic.android.data.settings.MediaCustomizationStore.albumKey(createdId)
+                    val savedPath = com.applemusic.android.data.settings.MediaCustomizationStore.importMediaUri(
+                        context = ctx,
+                        key = key,
+                        slot = "artwork",
+                        uri = coverUri,
+                        fallbackExt = "jpg"
+                    )
+                    if (!savedPath.isNullOrBlank()) {
+                        com.applemusic.android.data.settings.MediaCustomizationStore.save(
+                            ctx,
+                            key,
+                            com.applemusic.android.data.settings.MediaCustomOverride(customArtworkPath = savedPath)
+                        )
+                    }
+                }
                 showFeedback("Playlist \"$name\" creada")
                 loadLibraryIfNeeded(force = true)
             } else {
@@ -1149,6 +1167,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setImmersivePlayerCover(enabled: Boolean) = settingsManager.setImmersivePlayerCover(enabled)
+    fun setSoundCheckEnabled(enabled: Boolean) = settingsManager.setSoundCheckEnabled(enabled)
 
     fun setAutoMixEnabled(enabled: Boolean) {
         settingsManager.setAutoMixEnabled(enabled)

@@ -1368,13 +1368,41 @@ class HomeRepository(
         parsed
     }
 
-    /** Carga el perfil social de un amigo y sus playlists compartidas. */
-    suspend fun loadSocialProfile(profileId: String): SocialProfileDetail? {
+    /** Carga el perfil social propio ("me") o de un amigo (foto, @handle, seguidores, siguiendo, escuchando y playlists). */
+    suspend fun loadSocialProfile(profileId: String): SocialProfileDetail? = coroutineScope {
         val creds = tokenManager.getCredentials()
+        if (profileId == "me") {
+            val profileDef = async {
+                runCatching {
+                    ampApiService.getMySocialProfileRaw(locale = locale()).string()
+                }.onFailure { Log.w(TAG, "my social profile error", it) }.getOrNull()
+                    ?.let { SocialProfileDetail.parseMyProfileDetail(it) }
+            }
+            val recentDef = async {
+                runCatching { loadListeningHistory() }.getOrDefault(emptyList())
+            }
+            val playlistsDef = async {
+                runCatching { loadUserEditablePlaylists() }.getOrDefault(emptyList())
+            }
+            val base = profileDef.await() ?: SocialProfileDetail(
+                id = "me",
+                name = "Mi perfil",
+                handle = null,
+                avatarUrl = null,
+                topGenres = emptyList(),
+                sharedPlaylists = emptyList()
+            )
+            val recent = recentDef.await()
+            val playlists = base.sharedPlaylists.ifEmpty { playlistsDef.await() }
+            return@coroutineScope base.copy(
+                sharedPlaylists = playlists,
+                listeningTo = base.listeningTo.ifEmpty { recent }
+            )
+        }
         val body = runCatching {
             ampApiService.getSocialProfileRaw(creds.storefront, profileId, locale = locale()).string()
-        }.onFailure { Log.w(TAG, "social profile error", it) }.getOrNull() ?: return null
-        return SocialProfileDetail.parse(body)
+        }.onFailure { Log.w(TAG, "social profile error", it) }.getOrNull() ?: return@coroutineScope null
+        SocialProfileDetail.parse(body)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1793,10 +1821,10 @@ class HomeRepository(
         return ok
     }
 
-    suspend fun createPlaylistWithItem(name: String, item: HomeItem?): Boolean {
+    suspend fun createPlaylistWithItem(name: String, item: HomeItem?): String? {
         val creds = tokenManager.getCredentials()
         val cleanName = name.trim()
-        if (!creds.hasWebSession || cleanName.isEmpty()) return false
+        if (!creds.hasWebSession || cleanName.isEmpty()) return null
         val rootObj = JSONObject().put(
             "attributes",
             JSONObject().put("name", cleanName)
@@ -1819,15 +1847,16 @@ class HomeRepository(
             )
         }
         val body = rootObj.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-        val ok = runCatching {
-            ampApiService.createPlaylistRaw(body).close()
-            true
-        }.onFailure { Log.w(TAG, "createPlaylistWithItem error", it) }.getOrDefault(false)
-        if (ok) {
+        val createdId = runCatching {
+            val raw = ampApiService.createPlaylistRaw(body).string()
+            val arr = JSONObject(raw).optJSONArray("data")
+            arr?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() } ?: ""
+        }.onFailure { Log.w(TAG, "createPlaylistWithItem error", it) }.getOrNull()
+        if (createdId != null) {
             invalidateDetailCache()
             deleteDiskCacheByPrefix("feed_lib_v1_")
         }
-        return ok
+        return createdId
     }
 
     suspend fun loadSongCredits(item: HomeItem): SongCreditsDetail? {

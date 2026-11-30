@@ -75,12 +75,14 @@ data class AppSettingsUiState(
     val autoMixEnabled: Boolean = false,
     /** Reproductor grande: `true` = portada inmersiva (de borde a borde), `false` = portada clásica (cuadro). */
     val immersivePlayerCover: Boolean = true,
+    /** Normalizar audio (Sound Check): nivela automáticamente el volumen entre canciones. */
+    val soundCheckEnabled: Boolean = false,
     val equalizer: EqualizerUiState = EqualizerUiState(),
     val userProfile: UserAccountProfile? = null
 )
 
 /**
- * Centraliza configuración persistente de Diseño, Audio (Atmos, Ecualizador, Crossfade, AutoMix),
+ * Centraliza configuración persistente de Diseño, Audio (Atmos, Ecualizador, Crossfade, AutoMix, Normalizar audio),
  * límites/uso real de Caché y perfil del usuario.
  */
 class AppSettingsManager(context: Context) {
@@ -90,12 +92,17 @@ class AppSettingsManager(context: Context) {
 
     private var eqEngine: Equalizer? = null
     private var bassBoostEngine: BassBoost? = null
+    private var soundCheckDynamics: android.media.audiofx.DynamicsProcessing? = null
+    private var soundCheckLoudness: android.media.audiofx.LoudnessEnhancer? = null
 
     private val _state = MutableStateFlow(readInitialState())
     val state: StateFlow<AppSettingsUiState> = _state.asStateFlow()
 
     init {
         initEqualizerSafe()
+        if (_state.value.soundCheckEnabled) {
+            applySoundCheckSafe(true)
+        }
     }
 
     private fun readInitialState(): AppSettingsUiState {
@@ -124,6 +131,7 @@ class AppSettingsManager(context: Context) {
             crossfadeSeconds = crossfadeSec,
             autoMixEnabled = autoMix,
             immersivePlayerCover = prefs.getBoolean(KEY_IMMERSIVE_COVER, true),
+            soundCheckEnabled = prefs.getBoolean(KEY_SOUND_CHECK, false),
             userProfile = profile
         )
     }
@@ -402,9 +410,70 @@ class AppSettingsManager(context: Context) {
             .apply()
     }
 
+    fun setSoundCheckEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SOUND_CHECK, enabled).apply()
+        _state.update { it.copy(soundCheckEnabled = enabled) }
+        applySoundCheckSafe(enabled)
+    }
+
+    /**
+     * Normalización de audio (Sound Check): nivela canciones muy bajas o muy fuertes
+     * usando Limiter de DynamicsProcessing (Android 9+) o LoudnessEnhancer como respaldo.
+     */
+    private fun applySoundCheckSafe(enabled: Boolean) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val handled = runCatching {
+                if (!enabled) {
+                    soundCheckDynamics?.enabled = false
+                    return@runCatching true
+                }
+                val dp = soundCheckDynamics ?: run {
+                    val cfg = android.media.audiofx.DynamicsProcessing.Config.Builder(
+                        android.media.audiofx.DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                        2,
+                        false, 0,
+                        false, 0,
+                        false, 0,
+                        true
+                    ).build()
+                    android.media.audiofx.DynamicsProcessing(0, 0, cfg).also { soundCheckDynamics = it }
+                }
+                val limiter = android.media.audiofx.DynamicsProcessing.Limiter(
+                    true,
+                    true,
+                    0,
+                    4.0f,
+                    80.0f,
+                    3.5f,
+                    -2.5f,
+                    1.5f
+                )
+                dp.setLimiterAllChannelsTo(limiter)
+                dp.enabled = true
+                true
+            }.onFailure { err ->
+                Log.w(TAG, "DynamicsProcessing SoundCheck fallback: ${err.message}")
+            }.getOrDefault(false)
+            if (handled) return
+        }
+        runCatching {
+            if (!enabled) {
+                soundCheckLoudness?.enabled = false
+            } else {
+                val le = soundCheckLoudness ?: android.media.audiofx.LoudnessEnhancer(0).also { soundCheckLoudness = it }
+                le.setTargetGain(160)
+                le.enabled = true
+            }
+        }
+    }
+
     fun release() {
+        runCatching { soundCheckDynamics?.release() }
+        runCatching { soundCheckLoudness?.release() }
         runCatching { eqEngine?.release() }
         runCatching { bassBoostEngine?.release() }
+        soundCheckDynamics = null
+        soundCheckLoudness = null
         eqEngine = null
         bassBoostEngine = null
     }
@@ -418,6 +487,7 @@ class AppSettingsManager(context: Context) {
         const val KEY_CROSSFADE_SEC = "audio_crossfade_sec"
         const val KEY_AUTOMIX = "audio_automix"
         const val KEY_IMMERSIVE_COVER = "player_immersive_cover"
+        const val KEY_SOUND_CHECK = "audio_sound_check"
         const val KEY_EQ_ENABLED = "eq_enabled"
         const val KEY_EQ_PRESET = "eq_preset"
         const val KEY_EQ_BANDS = "eq_bands_json"

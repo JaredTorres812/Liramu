@@ -867,6 +867,7 @@ private fun AppleMusicApp(
             onSetLanguageOption = homeViewModel::setLanguageOption,
             onSetCrossfadeSeconds = homeViewModel::setCrossfadeSeconds,
             onSetAutoMixEnabled = homeViewModel::setAutoMixEnabled,
+            onSetSoundCheckEnabled = homeViewModel::setSoundCheckEnabled,
             onSetImmersivePlayerCover = homeViewModel::setImmersivePlayerCover,
             onSetEqualizerEnabled = homeViewModel::setEqualizerEnabled,
             onApplyEqPreset = homeViewModel::applyEqualizerPreset,
@@ -878,6 +879,16 @@ private fun AppleMusicApp(
             loadListeningHistory = homeViewModel::loadListeningHistory,
             onPlayHistoryItem = { item -> homeViewModel.onPlayItem(item, null, 0, false) },
             onOpenReplay = { playerNav.showReplayDialog = true },
+            onOpenMyProfile = {
+                val p = settingsState.userProfile
+                playerNav.activeSocialProfile = HomeItem(
+                    id = "me",
+                    type = "social-profiles",
+                    title = p?.name?.takeIf { it.isNotBlank() } ?: "Mi perfil",
+                    subtitle = p?.handle.orEmpty(),
+                    artworkUrl = p?.avatarUrl
+                )
+            },
             onDismiss = { showAccountSheet = false },
             onSignInWithAppleMusic = {
                 showAccountSheet = false
@@ -959,7 +970,7 @@ private fun AppleMusicApp(
             item = pItem,
             loadPlaylists = homeViewModel::loadUserPlaylists,
             onSelectPlaylist = { plId, plName -> homeViewModel.addToPlaylist(plId, plName, pItem) },
-            onCreatePlaylist = { newName -> homeViewModel.createPlaylistAndAdd(newName, pItem) },
+            onCreatePlaylist = { newName, coverUri -> homeViewModel.createPlaylistAndAdd(newName, pItem, coverUri) },
             onDismiss = { playlistPickerItem = null }
         )
     }

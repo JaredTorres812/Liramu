@@ -326,14 +326,17 @@ data class ReplaySummary(
     }
 }
 
-/** Perfil social de un amigo (foto, @handle, playlists compartidas). */
+/** Perfil social de usuario o amigo (foto, @handle, seguidores, siguiendo, escuchando y playlists). */
 data class SocialProfileDetail(
     val id: String,
     val name: String,
     val handle: String?,
     val avatarUrl: String?,
     val topGenres: List<String>,
-    val sharedPlaylists: List<HomeItem>
+    val sharedPlaylists: List<HomeItem>,
+    val followers: List<HomeItem> = emptyList(),
+    val following: List<HomeItem> = emptyList(),
+    val listeningTo: List<HomeItem> = emptyList()
 ) {
     companion object {
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -342,7 +345,15 @@ data class SocialProfileDetail(
             val root = json.parseToJsonElement(body).obj ?: return null
             val profile = root["data"].arr?.firstOrNull().obj ?: return null
             val attrs = profile["attributes"].obj ?: return null
-            val playlists = profile["relationships"].obj?.get("shared-playlists").obj?.get("data").arr.orEmpty()
+            val rels = profile["relationships"].obj
+            val playlists = rels?.get("shared-playlists").obj?.get("data").arr.orEmpty()
+                .mapNotNull { it.obj?.toHomeItem() }
+            val followers = rels?.get("followers").obj?.get("data").arr.orEmpty()
+                .mapNotNull { it.obj?.toSocialFriendItem() }
+            val following = rels?.get("following").obj?.get("data").arr.orEmpty()
+                .mapNotNull { it.obj?.toSocialFriendItem() }
+            val recent = (rels?.get("recent-played").obj?.get("data").arr
+                ?: profile["views"].obj?.get("recently-played").obj?.get("data").arr).orEmpty()
                 .mapNotNull { it.obj?.toHomeItem() }
             return SocialProfileDetail(
                 id = profile.str("id").orEmpty(),
@@ -350,7 +361,74 @@ data class SocialProfileDetail(
                 handle = attrs.str("handle"),
                 avatarUrl = attrs["artwork"].obj?.str("url")?.art(400),
                 topGenres = attrs["topGenreNames"].arr.orEmpty().mapNotNull { it.prim?.contentOrNull },
-                sharedPlaylists = playlists
+                sharedPlaylists = playlists,
+                followers = followers,
+                following = following,
+                listeningTo = recent
+            )
+        }
+
+        fun parseMyProfileDetail(body: String): SocialProfileDetail? {
+            val root = json.parseToJsonElement(body).obj ?: return null
+            val resources = root["resources"].obj
+            val personalMap = resources?.get("personal-social-profiles").obj
+            val socialMap = resources?.get("social-profiles").obj
+            val dataFirst = root["data"].arr?.firstOrNull().obj
+            val meObj = personalMap?.get("me").obj
+                ?: personalMap?.values?.firstOrNull()?.obj
+                ?: dataFirst?.let { d ->
+                    val type = d.str("type")
+                    val id = d.str("id")
+                    if (type != null && id != null) resources?.get(type).obj?.get(id).obj else null
+                }
+                ?: socialMap?.values?.firstOrNull()?.obj
+                ?: dataFirst
+                ?: return null
+            val attrs = meObj["attributes"].obj ?: return null
+            val rels = meObj["relationships"].obj
+            val playlistMap = resources?.get("playlists").obj
+            val libraryPlaylistMap = resources?.get("library-playlists").obj
+
+            fun resolveProfiles(relKey: String): List<HomeItem> {
+                return rels?.get(relKey).obj?.get("data").arr.orEmpty().mapNotNull { entry ->
+                    val o = entry.obj ?: return@mapNotNull null
+                    val id = o.str("id") ?: return@mapNotNull null
+                    val resolved = socialMap?.get(id).obj ?: o
+                    resolved.toSocialFriendItem()
+                }
+            }
+
+            fun resolvePlaylists(relKey: String): List<HomeItem> {
+                return rels?.get(relKey).obj?.get("data").arr.orEmpty().mapNotNull { entry ->
+                    val o = entry.obj ?: return@mapNotNull null
+                    val id = o.str("id") ?: return@mapNotNull null
+                    val resolved = playlistMap?.get(id).obj ?: libraryPlaylistMap?.get(id).obj ?: o
+                    resolved.toHomeItem()
+                }
+            }
+
+            return SocialProfileDetail(
+                id = meObj.str("id") ?: dataFirst?.str("id") ?: "me",
+                name = attrs.str("name")?.takeIf { it.isNotBlank() } ?: attrs.str("handle").orEmpty(),
+                handle = attrs.str("handle")?.takeIf { it.isNotBlank() },
+                avatarUrl = attrs["artwork"].obj?.str("url")?.art(400),
+                topGenres = attrs["topGenreNames"].arr.orEmpty().mapNotNull { it.prim?.contentOrNull },
+                sharedPlaylists = resolvePlaylists("shared-playlists").ifEmpty { resolvePlaylists("playlists") },
+                followers = resolveProfiles("followers"),
+                following = resolveProfiles("following")
+            )
+        }
+
+        private fun JsonObject.toSocialFriendItem(): HomeItem? {
+            val id = str("id") ?: return null
+            val attrs = this["attributes"].obj ?: return null
+            val name = attrs.str("name")?.takeIf { it.isNotBlank() } ?: attrs.str("handle") ?: return null
+            return HomeItem(
+                id = id,
+                type = "social-profiles",
+                title = name,
+                subtitle = attrs.str("handle")?.takeIf { it.isNotBlank() }?.let { "@${it.removePrefix("@")}" }.orEmpty(),
+                artworkUrl = attrs["artwork"].obj?.str("url")?.art(300)
             )
         }
 
