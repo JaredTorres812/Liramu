@@ -40,6 +40,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -775,25 +776,24 @@ fun ExpandedNowPlayingScreen(
                         }
                     }
 
-                    // Arriba: álbum (o playlist) de donde viene la canción. En "Infinito" se muestra el álbum
-                    // de la canción en lugar de "Reproduciendo ahora". Al tocarlo se abre el álbum.
+                    // Arriba: álbum (o playlist) en píldora traslúcida con desplazamiento si es largo.
                     val headerAlbumClickable = centerMode == NowPlayingCenterMode.ARTWORK && !isVideoContent && !isRadioStream
-                    Text(
-                        text = when (centerMode) {
-                            NowPlayingCenterMode.LYRICS -> "Letras"
-                            NowPlayingCenterMode.QUEUE -> "Cola"
-                            NowPlayingCenterMode.ARTWORK -> {
-                                val context = playback.contextTitle?.takeIf { it.isNotBlank() && !playback.isAutoplayItem }
-                                context ?: songAlbumName ?: "Reproduciendo ahora"
-                            }
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = titleTint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    val headerLabel = when (centerMode) {
+                        NowPlayingCenterMode.LYRICS -> "Letras"
+                        NowPlayingCenterMode.QUEUE -> "Cola"
+                        NowPlayingCenterMode.ARTWORK -> {
+                            val context = playback.contextTitle?.takeIf { it.isNotBlank() && !playback.isAutoplayItem }
+                            context ?: songAlbumName ?: "Reproduciendo ahora"
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = tonalButtonBg,
+                        contentColor = titleTint,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .weight(1f, fill = false)
+                            .padding(end = 8.dp)
+                            .clip(CircleShape)
                             .clickable(enabled = headerAlbumClickable) {
                                 // Desde una playlist: lleva a la playlist. En álbum, Infinito o canción suelta: al álbum.
                                 val fromPlaylist = playback.contextPlaylist?.takeIf { !playback.isAutoplayItem }
@@ -808,8 +808,21 @@ fun ExpandedNowPlayingScreen(
                                     }
                                 }
                             }
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
+                    ) {
+                        Text(
+                            text = headerLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = titleTint,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .padding(horizontal = 14.dp, vertical = 9.dp)
+                                .basicMarquee(
+                                    iterations = Int.MAX_VALUE,
+                                    initialDelayMillis = 1600
+                                )
+                        )
+                    }
                 }
 
                 // Botones conectados: Dispositivo de salida (abre hoja Devices/Controls) + Cola
@@ -1019,7 +1032,10 @@ fun ExpandedNowPlayingScreen(
                             letterSpacing = (-0.4).sp,
                             color = titleTint,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            modifier = Modifier.basicMarquee(
+                                iterations = Int.MAX_VALUE,
+                                initialDelayMillis = 1500
+                            )
                         )
                         if (item.subtitle.isNotBlank()) {
                             Spacer(Modifier.height(2.dp))
@@ -1042,8 +1058,12 @@ fun ExpandedNowPlayingScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                     color = onPlayerMuted,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .basicMarquee(
+                                            iterations = Int.MAX_VALUE,
+                                            initialDelayMillis = 1800
+                                        )
                                 )
                                 if (artistNames.isNotEmpty()) {
                                     Icon(

@@ -5,6 +5,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.border
@@ -470,8 +471,12 @@ fun AlbumDetailDialog(
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp)
+                                    modifier = Modifier
+                                        .padding(horizontal = 18.dp, vertical = 11.dp)
+                                        .basicMarquee(
+                                            iterations = Int.MAX_VALUE,
+                                            initialDelayMillis = 1200
+                                        )
                                 )
                             }
                         }
@@ -781,8 +786,11 @@ private fun CollectionContent(
                                     letterSpacing = (-0.5).sp,
                                     color = onPagePrimary,
                                     textAlign = textAlign,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                    maxLines = 1,
+                                    modifier = Modifier.basicMarquee(
+                                        iterations = Int.MAX_VALUE,
+                                        initialDelayMillis = 1500
+                                    )
                                 )
                             }
 
@@ -851,7 +859,10 @@ private fun CollectionContent(
                                         color = onPagePrimary.copy(alpha = 0.88f),
                                         textAlign = textAlign,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        modifier = Modifier.basicMarquee(
+                                            iterations = Int.MAX_VALUE,
+                                            initialDelayMillis = 1800
+                                        )
                                     )
                                 }
                             }

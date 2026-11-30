@@ -1,12 +1,23 @@
 package com.applemusic.android.ui.home
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -2468,7 +2479,7 @@ private sealed interface ReplayStorySlide {
     data object Summary : ReplayStorySlide
 }
 
-/** Visor de historias anuales estilo Instagram para Replay de año completo. */
+/** Visor de historias anuales estilo Apple Music Replay Highlight Reel. */
 @Composable
 private fun ReplayStoriesOverlay(
     summary: ReplaySummary,
@@ -2490,9 +2501,21 @@ private fun ReplayStoriesOverlay(
 
     BackHandler(onBack = onClose)
 
+    // Movimiento Ken Burns lento para el fondo inmersivo de cada historia
+    val bgMotion = rememberInfiniteTransition(label = "replay_story_ken_burns")
+    val bgScale by bgMotion.animateFloat(
+        initialValue = 1.06f,
+        targetValue = 1.16f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 7_000, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bg_scale"
+    )
+
     LaunchedEffect(currentIndex, slides.size) {
         slideProgress = 0f
-        val totalMs = 5_500L
+        val totalMs = 6_000L
         val stepMs = 50L
         var elapsed = 0L
         while (elapsed < totalMs) {
@@ -2508,20 +2531,68 @@ private fun ReplayStoriesOverlay(
     }
 
     val slide = slides.getOrElse(currentIndex) { ReplayStorySlide.Intro }
-    val slideBg = when (slide) {
-        ReplayStorySlide.Intro -> Color(0xFF14090D)
-        ReplayStorySlide.TopArtist -> Color(0xFF0E1017)
-        ReplayStorySlide.TopAlbum -> Color(0xFF120D14)
-        ReplayStorySlide.TopSong -> Color(0xFF0D1312)
-        ReplayStorySlide.Summary -> Color(0xFF0A0A0C)
+
+    val backdropArtwork = when (slide) {
+        ReplayStorySlide.Intro -> summary.topArtists.firstOrNull()?.item?.artworkUrl
+            ?: summary.topAlbums.firstOrNull()?.item?.artworkUrl
+            ?: summary.playlist?.artworkUrl
+        ReplayStorySlide.TopArtist -> summary.topArtists.firstOrNull()?.item?.artworkUrl
+        ReplayStorySlide.TopAlbum -> summary.topAlbums.firstOrNull()?.item?.artworkUrl
+        ReplayStorySlide.TopSong -> summary.topSongs.firstOrNull()?.item?.artworkUrl
+        ReplayStorySlide.Summary -> summary.playlist?.artworkUrl
+            ?: summary.topAlbums.firstOrNull()?.item?.artworkUrl
+            ?: summary.topArtists.firstOrNull()?.item?.artworkUrl
+    }
+
+    val slideAccent = when (slide) {
+        ReplayStorySlide.Intro -> Color(0xFFFA243C)
+        ReplayStorySlide.TopArtist -> Color(0xFFFF375F)
+        ReplayStorySlide.TopAlbum -> Color(0xFF7B61FF)
+        ReplayStorySlide.TopSong -> Color(0xFF30D158)
+        ReplayStorySlide.Summary -> Color(0xFFFA243C)
+    }
+
+    val slideGradientColors = when (slide) {
+        ReplayStorySlide.Intro -> listOf(Color(0xD9FA243C), Color(0xE6340919), Color(0xF809090D))
+        ReplayStorySlide.TopArtist -> listOf(Color(0xB8FF2D55), Color(0xE6181229), Color(0xFA09090D))
+        ReplayStorySlide.TopAlbum -> listOf(Color(0xB85E3AE8), Color(0xE6151128), Color(0xFA09090D))
+        ReplayStorySlide.TopSong -> listOf(Color(0xA616A34A), Color(0xE60B1E1A), Color(0xFA09090D))
+        ReplayStorySlide.Summary -> listOf(Color(0xCC280B18), Color(0xEA111018), Color(0xFA08080B))
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(slideBg)
+            .background(Color(0xFF09090D))
     ) {
-        // Zonas táctiles izquierda (anterior) y derecha (siguiente) estilo Instagram
+        // Fondo full-bleed animado con la portada del momento + baño de color estilo Apple Music Replay
+        AnimatedContent(
+            targetState = backdropArtwork,
+            transitionSpec = { fadeIn(tween(450)) togetherWith fadeOut(tween(450)) },
+            label = "story_backdrop"
+        ) { artUrl ->
+            if (!artUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = artUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alpha = 0.42f,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = bgScale
+                            scaleY = bgScale
+                        }
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(slideGradientColors))
+        )
+
+        // Zonas táctiles izquierda (anterior) y derecha (siguiente) estilo Instagram / Apple Replay
         Row(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
@@ -2547,15 +2618,15 @@ private fun ReplayStoriesOverlay(
             )
         }
 
-        // Contenido de cada historia
+        // Contenido principal de las historias
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 14.dp),
+                .padding(horizontal = 22.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Barras de progreso segmentadas + cabecera
+            // Barras de progreso segmentadas + cabecera estilo Apple Music Replay
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2570,9 +2641,9 @@ private fun ReplayStoriesOverlay(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(3.dp)
+                                .height(3.5.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.25f))
+                                .background(Color.White.copy(alpha = 0.28f))
                         ) {
                             Box(
                                 modifier = Modifier
@@ -2589,168 +2660,292 @@ private fun ReplayStoriesOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Replay ${summary.selectedYear}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = strings.close,
-                            tint = Color.White
-                        )
-                    }
-                }
-            }
-
-            // Cuerpo central de la historia
-            when (slide) {
-                ReplayStorySlide.Intro -> {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.34f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
                     ) {
-                        Text(
-                            text = if (strings.isEnglish) "Your year in music" else "Tu año en música",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = ReplayAccent,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "${summary.listenHours} ${if (strings.isEnglish) "hours" else "horas"}",
-                            fontSize = 58.sp,
-                            lineHeight = 62.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-2).sp,
-                            color = Color.White
-                        )
-                        Text(
-                            text = if (strings.isEnglish) {
-                                "${summary.listenTimeMinutes} minutes listening across ${summary.uniqueArtistCount} artists and ${summary.uniqueSongCount} songs."
-                            } else {
-                                "${summary.listenTimeMinutes} minutos escuchando ${summary.uniqueArtistCount} artistas y ${summary.uniqueSongCount} canciones."
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White.copy(alpha = 0.78f),
-                            lineHeight = 24.sp
-                        )
-                    }
-                }
-
-                ReplayStorySlide.TopArtist -> {
-                    val top = summary.topArtists.first()
-                    ReplayStoryRankedBody(
-                        eyebrow = if (strings.isEnglish) "Your #1 Artist" else "Tu artista #1",
-                        topItem = top,
-                        others = summary.topArtists.drop(1).take(4),
-                        playsUnit = playsUnit,
-                        circular = true
-                    )
-                }
-
-                ReplayStorySlide.TopAlbum -> {
-                    val top = summary.topAlbums.first()
-                    ReplayStoryRankedBody(
-                        eyebrow = if (strings.isEnglish) "Your #1 Album" else "Tu álbum #1",
-                        topItem = top,
-                        others = summary.topAlbums.drop(1).take(4),
-                        playsUnit = playsUnit,
-                        circular = false
-                    )
-                }
-
-                ReplayStorySlide.TopSong -> {
-                    val top = summary.topSongs.first()
-                    ReplayStoryRankedBody(
-                        eyebrow = if (strings.isEnglish) "Your #1 Song" else "Tu canción #1",
-                        topItem = top,
-                        others = summary.topSongs.drop(1).take(4),
-                        playsUnit = playsUnit,
-                        circular = false
-                    )
-                }
-
-                ReplayStorySlide.Summary -> {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(18.dp)
-                    ) {
-                        Text(
-                            text = "Replay ${summary.selectedYear}",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            summary.topArtists.firstOrNull()?.let { a ->
-                                ReplayStorySummaryRow(
-                                    label = if (strings.isEnglish) "Top Artist" else "Artista #1",
-                                    value = a.item.title
-                                )
-                            }
-                            summary.topSongs.firstOrNull()?.let { s ->
-                                ReplayStorySummaryRow(
-                                    label = if (strings.isEnglish) "Top Song" else "Canción #1",
-                                    value = s.item.title
-                                )
-                            }
-                            summary.topAlbums.firstOrNull()?.let { al ->
-                                ReplayStorySummaryRow(
-                                    label = if (strings.isEnglish) "Top Album" else "Álbum #1",
-                                    value = al.item.title
-                                )
-                            }
-                            summary.topGenres.firstOrNull()?.let { (g, _) ->
-                                ReplayStorySummaryRow(
-                                    label = if (strings.isEnglish) "Top Genre" else "Género principal",
-                                    value = g
-                                )
-                            }
-                            ReplayStorySummaryRow(
-                                label = if (strings.isEnglish) "Total time" else "Tiempo total",
-                                value = "${summary.listenHours} h · ${summary.listenTimeMinutes} min"
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(slideAccent)
+                            )
+                            Text(
+                                text = "REPLAY '${summary.selectedYear % 100}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 1.sp,
+                                color = Color.White
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.34f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                    ) {
+                        IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = strings.close,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
             }
 
-            // Pie discreto
+            // Cuerpo animado de cada historia
+            AnimatedContent(
+                targetState = slide,
+                transitionSpec = {
+                    (fadeIn(tween(340)) + scaleIn(initialScale = 0.94f, animationSpec = tween(340))) togetherWith
+                        (fadeOut(tween(220)) + scaleOut(targetScale = 1.03f, animationSpec = tween(220)))
+                },
+                label = "replay_story_body",
+                modifier = Modifier.fillMaxWidth()
+            ) { currentSlide ->
+                when (currentSlide) {
+                    ReplayStorySlide.Intro -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(18.dp)
+                        ) {
+                            Text(
+                                text = if (strings.isEnglish) "YOUR YEAR IN MUSIC" else "TU AÑO EN MÚSICA",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 1.8.sp,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                            Column {
+                                Text(
+                                    text = "${summary.listenHours}",
+                                    fontSize = 96.sp,
+                                    lineHeight = 92.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = (-4).sp,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = if (strings.isEnglish) "HOURS LISTENED" else "HORAS ESCUCHADAS",
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.5.sp,
+                                    color = Color.White.copy(alpha = 0.92f)
+                                )
+                            }
+                            Text(
+                                text = if (strings.isEnglish) {
+                                    "${summary.listenTimeMinutes} minutes of your favorite music in ${summary.selectedYear}."
+                                } else {
+                                    "${summary.listenTimeMinutes} minutos de tu música favorita en ${summary.selectedYear}."
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White.copy(alpha = 0.78f),
+                                lineHeight = 24.sp
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                ReplayStoryStatGlass("${summary.uniqueArtistCount}", strings.artists, Modifier.weight(1f))
+                                ReplayStoryStatGlass("${summary.uniqueAlbumCount}", strings.albums, Modifier.weight(1f))
+                                ReplayStoryStatGlass("${summary.uniqueSongCount}", strings.songs, Modifier.weight(1f))
+                            }
+                        }
+                    }
+
+                    ReplayStorySlide.TopArtist -> {
+                        val top = summary.topArtists.first()
+                        ReplayStoryRankedBody(
+                            eyebrow = if (strings.isEnglish) "YOUR #1 ARTIST" else "TU ARTISTA #1",
+                            topItem = top,
+                            others = summary.topArtists.drop(1).take(4),
+                            playsUnit = playsUnit,
+                            accent = slideAccent,
+                            circular = true
+                        )
+                    }
+
+                    ReplayStorySlide.TopAlbum -> {
+                        val top = summary.topAlbums.first()
+                        ReplayStoryRankedBody(
+                            eyebrow = if (strings.isEnglish) "YOUR #1 ALBUM" else "TU ÁLBUM #1",
+                            topItem = top,
+                            others = summary.topAlbums.drop(1).take(4),
+                            playsUnit = playsUnit,
+                            accent = slideAccent,
+                            circular = false
+                        )
+                    }
+
+                    ReplayStorySlide.TopSong -> {
+                        val top = summary.topSongs.first()
+                        ReplayStoryRankedBody(
+                            eyebrow = if (strings.isEnglish) "YOUR #1 SONG" else "TU CANCIÓN #1",
+                            topItem = top,
+                            others = summary.topSongs.drop(1).take(4),
+                            playsUnit = playsUnit,
+                            accent = slideAccent,
+                            circular = false
+                        )
+                    }
+
+                    ReplayStorySlide.Summary -> {
+                        val mosaicArts = remember(summary) {
+                            listOfNotNull(
+                                summary.topArtists.firstOrNull()?.item?.artworkUrl,
+                                summary.topAlbums.firstOrNull()?.item?.artworkUrl,
+                                summary.topSongs.firstOrNull()?.item?.artworkUrl,
+                                summary.topSongs.getOrNull(1)?.item?.artworkUrl
+                                    ?: summary.topAlbums.getOrNull(1)?.item?.artworkUrl
+                            ).distinct().take(4)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(28.dp),
+                            color = Color.Black.copy(alpha = 0.52f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    if (mosaicArts.isNotEmpty()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(64.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(ReplaySurface)
+                                        ) {
+                                            AsyncImage(
+                                                model = mosaicArts.first(),
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                    }
+                                    Column {
+                                        Text(
+                                            text = "REPLAY ${summary.selectedYear}",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Black,
+                                            letterSpacing = 0.4.sp,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            text = "${summary.listenHours} h · ${summary.listenTimeMinutes} min",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color.White.copy(alpha = 0.78f)
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                                summary.topArtists.firstOrNull()?.let { a ->
+                                    ReplayStorySummaryRow(
+                                        label = if (strings.isEnglish) "Top Artist" else "Artista #1",
+                                        value = a.item.title
+                                    )
+                                }
+                                summary.topSongs.firstOrNull()?.let { s ->
+                                    ReplayStorySummaryRow(
+                                        label = if (strings.isEnglish) "Top Song" else "Canción #1",
+                                        value = s.item.title
+                                    )
+                                }
+                                summary.topAlbums.firstOrNull()?.let { al ->
+                                    ReplayStorySummaryRow(
+                                        label = if (strings.isEnglish) "Top Album" else "Álbum #1",
+                                        value = al.item.title
+                                    )
+                                }
+                                summary.topGenres.firstOrNull()?.let { (g, _) ->
+                                    ReplayStorySummaryRow(
+                                        label = if (strings.isEnglish) "Top Genre" else "Género principal",
+                                        value = g
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pie de la historia
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 12.dp),
+                    .padding(bottom = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "${currentIndex + 1} / ${slides.size}",
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.55f)
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.65f)
                 )
                 if (currentIndex == slides.lastIndex) {
-                    Text(
-                        text = if (strings.isEnglish) "Done" else "Listo",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
+                    Surface(
+                        shape = CircleShape,
                         color = Color.White,
+                        contentColor = Color.Black,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(ReplayAccent)
                             .clickable(onClick = onClose)
-                            .padding(horizontal = 18.dp, vertical = 8.dp)
-                    )
+                    ) {
+                        Text(
+                            text = if (strings.isEnglish) "Done" else "Listo",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 9.dp)
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ReplayStoryStatGlass(value: String, label: String, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color.Black.copy(alpha = 0.36f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Black,
+                color = Color.White
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -2761,6 +2956,7 @@ private fun ReplayStoryRankedBody(
     topItem: ReplayRankedItem,
     others: List<ReplayRankedItem>,
     playsUnit: String,
+    accent: Color,
     circular: Boolean
 ) {
     Column(
@@ -2770,77 +2966,96 @@ private fun ReplayStoryRankedBody(
     ) {
         Text(
             text = eyebrow,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = ReplayAccent
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Black,
+            letterSpacing = 1.6.sp,
+            color = Color.White.copy(alpha = 0.88f)
         )
-        AsyncImage(
-            model = topItem.item.artworkUrl,
-            contentDescription = topItem.item.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(210.dp)
-                .clip(if (circular) CircleShape else RoundedCornerShape(18.dp))
-                .background(ReplaySurface)
-        )
+        Surface(
+            shape = if (circular) CircleShape else RoundedCornerShape(24.dp),
+            shadowElevation = 22.dp,
+            border = BorderStroke(2.dp, Color.White.copy(alpha = 0.24f)),
+            color = ReplaySurface,
+            modifier = Modifier.size(214.dp)
+        ) {
+            AsyncImage(
+                model = topItem.item.artworkUrl,
+                contentDescription = topItem.item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = topItem.item.title,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Black,
+                letterSpacing = (-0.5).sp,
                 color = Color.White,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (topItem.playCount > 0) {
-                Text(
-                    text = "${topItem.playCount} $playsUnit",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.72f)
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = accent.copy(alpha = 0.28f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+                ) {
+                    Text(
+                        text = "${topItem.playCount} $playsUnit",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                    )
+                }
             }
         }
         if (others.isNotEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.White.copy(alpha = 0.07f))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color.Black.copy(alpha = 0.42f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                others.forEachIndexed { idx, entry ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "${idx + 2}",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White.copy(alpha = 0.55f),
-                            modifier = Modifier.width(20.dp)
-                        )
-                        Text(
-                            text = entry.item.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (entry.playCount > 0) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    others.forEachIndexed { idx, entry ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Text(
-                                text = "${entry.playCount}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White.copy(alpha = 0.65f)
+                                text = "${idx + 2}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White.copy(alpha = 0.62f),
+                                modifier = Modifier.width(20.dp)
                             )
+                            Text(
+                                text = entry.item.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (entry.playCount > 0) {
+                                Text(
+                                    text = "${entry.playCount}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White.copy(alpha = 0.72f)
+                                )
+                            }
                         }
                     }
                 }
@@ -2859,12 +3074,12 @@ private fun ReplayStorySummaryRow(label: String, value: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = Color.White.copy(alpha = 0.65f)
+            color = Color.White.copy(alpha = 0.70f)
         )
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
             color = Color.White,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
