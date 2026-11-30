@@ -1785,28 +1785,53 @@ class HomeRepository(
                 return albumMotion
             }
         }
-        songMotionCache[cacheKey] = ""
+        // Solo cachear ausencia si realmente obtuvimos respuesta de la API (no ante errores temporales de red).
+        if (body != null) {
+            songMotionCache[cacheKey] = ""
+        }
         return null
     }
 
     suspend fun loadSongAudioTraits(item: HomeItem): List<String> =
         loadSongCredits(item)?.audioTraits.orEmpty()
 
+    private fun extractMotionFromEditorialVideo(ev: JSONObject?): String? {
+        if (ev == null) return null
+        for (vKey in listOf("motionDetailSquare", "motionSquareVideo1x1", "motionDetailTall", "motionTallVideo3x4")) {
+            val url = ev.optJSONObject(vKey)?.optString("video")?.takeIf { it.isNotBlank() }
+            if (url != null) return url
+        }
+        return null
+    }
+
     private fun extractAlbumMotionFromSongJson(body: String): String? = runCatching {
         val root = JSONObject(body)
-        val resources = root.optJSONObject("resources") ?: return null
-        val albums = resources.optJSONObject("albums") ?: return null
+        // 1. Formato estándar de /v1/catalog/{sf}/songs/{id}?include=albums: data[0].relationships.albums.data[*]
+        val dataArr = root.optJSONArray("data")
+        if (dataArr != null) {
+            for (i in 0 until dataArr.length()) {
+                val songObj = dataArr.optJSONObject(i) ?: continue
+                val relAlbums = songObj.optJSONObject("relationships")
+                    ?.optJSONObject("albums")
+                    ?.optJSONArray("data")
+                    ?: continue
+                for (j in 0 until relAlbums.length()) {
+                    val ev = relAlbums.optJSONObject(j)
+                        ?.optJSONObject("attributes")
+                        ?.optJSONObject("editorialVideo")
+                    extractMotionFromEditorialVideo(ev)?.let { return@runCatching it }
+                }
+            }
+        }
+        // 2. Formato resources map: resources.albums[*].attributes.editorialVideo
+        val albums = root.optJSONObject("resources")?.optJSONObject("albums") ?: return@runCatching null
         val keys = albums.keys()
         while (keys.hasNext()) {
             val k = keys.next()
             val ev = albums.optJSONObject(k)
                 ?.optJSONObject("attributes")
                 ?.optJSONObject("editorialVideo")
-                ?: continue
-            for (vKey in listOf("motionDetailSquare", "motionSquareVideo1x1", "motionDetailTall", "motionTallVideo3x4")) {
-                val url = ev.optJSONObject(vKey)?.optString("video")?.takeIf { it.isNotBlank() }
-                if (url != null) return url
-            }
+            extractMotionFromEditorialVideo(ev)?.let { return@runCatching it }
         }
         null
     }.getOrNull()

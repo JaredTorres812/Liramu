@@ -563,7 +563,7 @@ fun ExpandedNowPlayingScreen(
         mutableStateOf(if (isRadioStream) null else item.motionArtworkUrl)
     }
     var motionAspect by remember(item.id, item.catalogId, item.title) { mutableFloatStateOf(1f) }
-    LaunchedEffect(item.id, item.catalogId, item.title, item.motionArtworkUrl, playback.isVideo) {
+    LaunchedEffect(item.id, item.catalogId, item.title, item.subtitle, item.motionArtworkUrl, playback.isVideo) {
         if (playback.isVideo) {
             motionCoverUrl = null
         } else if (motionCoverUrl.isNullOrBlank()) {
@@ -1534,8 +1534,8 @@ fun ExpandedNowPlayingScreen(
             }
         }
 
-        // Portada inmersiva de borde a borde, acotada estrictamente entre la cabecera y el título
-        // para que no sea desproporcionadamente grande ni colapse sobre los controles.
+        // Portada inmersiva de borde a borde: se funde con suavidad arriba y abajo (sin verse cortada
+        // como un cuadrado rígido) y se mantiene acotada para no tapar la cabecera ni invadir el título.
         val density = LocalDensity.current
         AnimatedVisibility(
             visible = heroMode && heroBottomPx > heroTopPx,
@@ -1547,12 +1547,19 @@ fun ExpandedNowPlayingScreen(
             }
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val slotTopDp = with(density) { heroTopPx.coerceAtLeast(0f).toDp() }
-                val slotHeightDp = with(density) { (heroBottomPx - heroTopPx).coerceAtLeast(0f).toDp() }
+                val slotBottomDp = with(density) { heroBottomPx.coerceAtLeast(0f).toDp() }
                 val hasMotion = !motionCoverUrl.isNullOrBlank()
-                val targetAspect = if (hasMotion) motionAspect.coerceIn(0.75f, 1.5f) else 1f
-                val naturalHeight = maxWidth / targetAspect
-                val heroHeight = minOf(slotHeightDp, naturalHeight)
-                val heroTopOffset = slotTopDp + ((slotHeightDp - heroHeight) / 2f).coerceAtLeast(0.dp)
+                // Extender suavemente un poco hacia arriba (fundido detrás de la cabecera) y llegar justo antes del título.
+                val softTopDp = (slotTopDp - 44.dp).coerceAtLeast(0.dp)
+                val softBottomDp = slotBottomDp + 6.dp
+                val maxBandHeight = (softBottomDp - softTopDp).coerceAtLeast(0.dp)
+                val targetHeight = if (hasMotion) {
+                    maxWidth / motionAspect.coerceIn(0.72f, 1.35f)
+                } else {
+                    maxWidth * 1.16f
+                }
+                val heroHeight = minOf(maxBandHeight, targetHeight)
+                val heroTopOffset = (softBottomDp - heroHeight).coerceAtLeast(softTopDp)
 
                 Box(
                     modifier = Modifier
@@ -1565,12 +1572,13 @@ fun ExpandedNowPlayingScreen(
                         }
                         .drawWithContent {
                             drawContent()
-                            // Fundido suave arriba y abajo para integrarse con el fondo sin tapar cabecera ni título.
+                            // Fundido amplio arriba y abajo para integrarse de forma orgánica sin bordes duros.
                             drawRect(
                                 brush = Brush.verticalGradient(
                                     0f to Color.Transparent,
-                                    0.07f to Color.Black,
-                                    0.84f to Color.Black,
+                                    0.18f to Color.Black,
+                                    0.68f to Color.Black,
+                                    0.92f to Color.Black.copy(alpha = 0.25f),
                                     1f to Color.Transparent
                                 ),
                                 blendMode = BlendMode.DstIn
@@ -1589,7 +1597,7 @@ fun ExpandedNowPlayingScreen(
                         MotionArtworkVideo(
                             videoUrl = motionCoverUrl,
                             isActive = centerMode == NowPlayingCenterMode.ARTWORK && playback.isPlaying,
-                            fitInside = true,
+                            fitInside = false,
                             onVideoAspect = { motionAspect = it },
                             modifier = Modifier.fillMaxSize()
                         )

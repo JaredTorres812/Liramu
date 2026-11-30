@@ -201,7 +201,7 @@ class AppleMusicPlayerManager(
             val isContinuousAlbum = explicitContainerIsAlbum && !st.shuffleEnabled
             val skipForAlbum = isContinuousAlbum && crossfadeDurationMs <= 0L
             // El usuario pausó a media transición: devolver el volumen de inmediato.
-            if (nativeFader.isFading && !userIntentPlaying) nativeFader.cancelAndRestore()
+            if (nativeFader.isFading && !userIntentPlaying && !sleepTimerFading) nativeFader.cancelAndRestore()
             if (fadeWindowMs > 0L && !skipForAlbum && st.isPlaying && !st.isVideo && !isStation && st.durationMs > 15_000L) {
                 val elapsedSinceUpdate = (nowMs - st.positionUpdatedAtElapsedMs).coerceIn(0L, 1_500L)
                 val estPos = st.positionMs + elapsedSinceUpdate
@@ -263,7 +263,7 @@ class AppleMusicPlayerManager(
                 if (rem <= 0L) {
                     sleepTimerTargetElapsedMs = 0L
                     _state.update { it.copy(sleepTimerRemainingMs = 0L, sleepTimerEndOfTrack = false) }
-                    pauseForSleepTimer()
+                    pauseForSleepTimer(fadeOut = true)
                 } else if (rem / 1000L != _state.value.sleepTimerRemainingMs / 1000L) {
                     // Solo al cambiar de segundo (antes refrescaba la UI cada 400 ms).
                     _state.update { it.copy(sleepTimerRemainingMs = rem) }
@@ -275,7 +275,7 @@ class AppleMusicPlayerManager(
                 sleepTimerEndOfTrackTrackId = null
                 _state.update { it.copy(sleepTimerEndOfTrack = false) }
                 // Ya empezó la siguiente: pausar y dejarla al inicio para que al reanudar empiece desde 0.
-                pauseForSleepTimer()
+                pauseForSleepTimer(fadeOut = false)
                 mainHandler.postDelayed({ if (!userIntentPlaying) seekTo(0L) }, 350L)
             }
 
@@ -625,6 +625,7 @@ class AppleMusicPlayerManager(
         preloadedTracks: List<HomeItem> = emptyList()
     ) {
         restoredPendingPlay = false
+        sleepTimerFading = false
         pendingResumeSeekMs = -1L
         nativeMidSongRetries = 0
         nativeFader.cancelAndRestore()
@@ -782,6 +783,7 @@ class AppleMusicPlayerManager(
     }
 
     fun togglePlayPause() {
+        sleepTimerFading = false
         val currentSt = _state.value
         if (restoredPendingPlay && !currentSt.isPlaying && currentSt.currentItem != null) {
             val savedItem = currentSt.currentItem
@@ -789,7 +791,8 @@ class AppleMusicPlayerManager(
             restoredPendingPlay = false
             playItem(savedItem)
             if (resumePos > 2_000L) {
-                mainHandler.postDelayed({ seekTo(resumePos) }, 1_100L)
+                pendingResumeSeekMs = resumePos
+                pendingResumeSeekSetAtMs = SystemClock.elapsedRealtime()
             }
             return
         }
@@ -881,19 +884,68 @@ class AppleMusicPlayerManager(
         }
     }
 
+    @Volatile
+    private var sleepTimerFading: Boolean = false
+
     /**
-     * Pausa forzada del temporizador. Antes se usaba `togglePlayPause()`: si en ese instante el estado decía
-     * "no reproduciendo" (p. ej. cargando), no pausaba o incluso volvía a reproducir. Aquí se pausa siempre
-     * y se verifica un momento después por si el motor siguió sonando.
+     * Pausa del temporizador con fundido suave (~3 s) para no cortar la música de golpe.
+     * Antes se pausaba en seco; ahora baja gradualmente el volumen, pausa ambos motores y
+     * restaura el volumen original para la próxima vez que el usuario pulse Reproducir.
      */
-    private fun pauseForSleepTimer() {
-        nativeFader.cancelAndRestore()
+    private fun pauseForSleepTimer(fadeOut: Boolean = true) {
+        if (!fadeOut || !_state.value.isPlaying) {
+            finishSleepTimerPause(restoreVolumeAfterDelay = false)
+            return
+        }
+        sleepTimerFading = true
+        val fadeMs = 3_000L
+        if (usingWebEngine) {
+            evalWebJs(
+                """
+                (async function() {
+                  try {
+                    window.__amUserPaused = true;
+                    var mk = MusicKit.getInstance();
+                    if (!mk) return;
+                    var startVol = (typeof mk.volume === 'number' && mk.volume > 0.05) ? mk.volume : 1.0;
+                    window.__amBaseVol = startVol;
+                    if (window.__amFadeOut) await window.__amFadeOut(mk, $fadeMs);
+                    try { await mk.pause(); } catch (e) {}
+                    var els = document.querySelectorAll('audio,video');
+                    for (var i = 0; i < els.length; i++) { try { els[i].pause(); } catch (e) {} }
+                    try { mk.volume = startVol; } catch (e) {}
+                  } catch (e) {}
+                })();
+                """.trimIndent()
+            )
+            mainHandler.postDelayed({
+                if (sleepTimerFading) finishSleepTimerPause(restoreVolumeAfterDelay = false)
+            }, fadeMs + 150L)
+        } else if (nativeFader.canFade()) {
+            nativeFader.fadeOut(fadeMs) {
+                if (sleepTimerFading) {
+                    finishSleepTimerPause(restoreVolumeAfterDelay = true)
+                }
+            }
+        } else {
+            finishSleepTimerPause(restoreVolumeAfterDelay = false)
+        }
+    }
+
+    private fun finishSleepTimerPause(restoreVolumeAfterDelay: Boolean) {
+        sleepTimerFading = false
         restoredPendingPlay = false
         userIntentPlaying = false
         lastPlayPauseToggleAtMs = SystemClock.elapsedRealtime()
         _state.update { it.copy(isPlaying = false) }
         mediaSessionBridge.update(_state.value)
         forcePauseEngines()
+        if (restoreVolumeAfterDelay) {
+            // Esperar un instante tras pausar el decodificador nativo antes de devolver el volumen del sistema.
+            mainHandler.postDelayed({ nativeFader.cancelAndRestore() }, 220L)
+        } else {
+            nativeFader.cancelAndRestore()
+        }
         mainHandler.postDelayed({ if (!userIntentPlaying) forcePauseEngines() }, 1_500L)
     }
 

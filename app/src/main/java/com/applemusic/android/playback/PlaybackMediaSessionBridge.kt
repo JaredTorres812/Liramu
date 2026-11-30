@@ -320,7 +320,7 @@ internal class PlaybackMediaSessionBridge(
             .setShowActionsInCompactView(0, 1, 2)
 
         val builder = Notification.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(com.applemusic.android.R.drawable.ic_stat_liramu)
             .setContentTitle(item.title)
             .setContentText(item.subtitle)
             .setContentIntent(contentIntent)
