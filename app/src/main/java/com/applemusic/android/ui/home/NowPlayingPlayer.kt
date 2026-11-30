@@ -563,14 +563,22 @@ fun ExpandedNowPlayingScreen(
     var motionCoverUrl by remember(item.id, item.catalogId, item.title) {
         mutableStateOf(if (isRadioStream) null else item.motionArtworkUrl)
     }
+    var motionCheckDone by remember(item.id, item.catalogId, item.title) {
+        mutableStateOf(!item.motionArtworkUrl.isNullOrBlank() || isRadioStream || playback.isVideo)
+    }
     // Asumir 3:4 por defecto (priorizamos motionDetailTall) para entrar directo a inmersivo sin parpadeo en cuadro;
     // si el video resulta ser 1:1, onVideoAspect lo corrige a 1f y lo acomoda en la tarjeta elevada sin recorte.
     var motionAspect by remember(item.id, item.catalogId, item.title) { mutableFloatStateOf(0.75f) }
     LaunchedEffect(item.id, item.catalogId, item.title, item.subtitle, item.motionArtworkUrl, playback.isVideo) {
         if (playback.isVideo) {
             motionCoverUrl = null
+            motionCheckDone = true
         } else if (motionCoverUrl.isNullOrBlank()) {
-            motionCoverUrl = loadMotionArtwork(item)
+            val fetched = loadMotionArtwork(item)
+            if (!fetched.isNullOrBlank()) motionCoverUrl = fetched
+            motionCheckDone = true
+        } else {
+            motionCheckDone = true
         }
     }
 
@@ -938,6 +946,11 @@ fun ExpandedNowPlayingScreen(
                         animationSpec = tween(durationMillis = 280),
                         label = "np_cover_elevation"
                     )
+                    val cardAlpha by animateFloatAsState(
+                        targetValue = if (!immersiveCover || motionCheckDone) 1f else 0f,
+                        animationSpec = tween(durationMillis = 220),
+                        label = "np_cover_card_alpha"
+                    )
                     Surface(
                         shape = RoundedCornerShape(28.dp),
                         color = tonalButtonBg,
@@ -947,6 +960,7 @@ fun ExpandedNowPlayingScreen(
                             .padding(horizontal = 4.dp)
                             .aspectRatio(coverAspect)
                             .graphicsLayer {
+                                alpha = cardAlpha
                                 translationX = artworkOffsetX
                                 scaleX = coverScale
                                 scaleY = coverScale

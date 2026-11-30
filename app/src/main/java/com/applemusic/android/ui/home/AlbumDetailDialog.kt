@@ -125,6 +125,8 @@ fun AlbumDetailDialog(
     var relatedSeeAll by remember(seed.id) { mutableStateOf<HomeSection?>(null) }
     var extractedCoverColor by remember(seed.id) { mutableStateOf<Color?>(null) }
     var removedTrackIds by remember(seed.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var fullCatalogDetail by remember(seed.id) { mutableStateOf<AlbumDetail?>(null) }
+    var showFullCatalogAlbum by remember(seed.id) { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val showTitlePill by remember {
@@ -138,7 +140,28 @@ fun AlbumDetailDialog(
         loading = false
     }
 
+    val isLibraryAlbum = detail != null && !detail!!.isPlaylist &&
+        (detail!!.type.startsWith("library-") || seed.type.startsWith("library-") || seed.id.startsWith("l."))
+    val fullCatalogId = detail?.catalogId?.takeIf { it.isNotBlank() && !it.startsWith("l.") }
+    LaunchedEffect(seed.id, isLibraryAlbum, fullCatalogId) {
+        if (isLibraryAlbum && fullCatalogId != null) {
+            val base = detail ?: return@LaunchedEffect
+            fullCatalogDetail = loadDetail(
+                HomeItem(
+                    id = fullCatalogId,
+                    type = "albums",
+                    title = base.title,
+                    subtitle = base.artistName,
+                    artworkUrl = base.artworkUrl
+                )
+            )
+        }
+    }
+
     val current = detail
+    val fullCatalog = fullCatalogDetail
+    val hasPartialLibraryAlbum = isLibraryAlbum && fullCatalog != null &&
+        fullCatalog.tracks.size > (current?.tracks?.size ?: 0)
     val rawCoverUrl = current?.artworkUrl?.takeIf { it.isNotBlank() } ?: seed.artworkUrl?.takeIf { it.isNotBlank() }
     val coverUrl = remember(rawCoverUrl) { rawCoverUrl?.let(::toHighResCollectionArtworkUrl) }
 
@@ -317,13 +340,23 @@ fun AlbumDetailDialog(
                                 )
                             }
 
-                            val displayAlbum = remember(current, removedTrackIds) {
-                                if (removedTrackIds.isEmpty()) current
-                                else current.copy(tracks = current.tracks.filterNot { it.id in removedTrackIds })
+                            val activeBase = if (hasPartialLibraryAlbum && showFullCatalogAlbum && fullCatalog != null) {
+                                fullCatalog
+                            } else {
+                                current
+                            }
+                            val activeSeed = if (hasPartialLibraryAlbum && showFullCatalogAlbum && fullCatalog != null) {
+                                seed.copy(id = fullCatalog.id, type = "albums", catalogId = fullCatalog.id)
+                            } else {
+                                seed
+                            }
+                            val displayAlbum = remember(activeBase, removedTrackIds) {
+                                if (removedTrackIds.isEmpty()) activeBase
+                                else activeBase.copy(tracks = activeBase.tracks.filterNot { it.id in removedTrackIds })
                             }
                             CollectionContent(
                                 album = displayAlbum,
-                                seed = seed,
+                                seed = activeSeed,
                                 hiResCoverUrl = coverUrl,
                                 listState = listState,
                                 topPadding = if (showTrackSearch) 4.dp else 0.dp,
@@ -332,6 +365,11 @@ fun AlbumDetailDialog(
                                 searchQuery = if (showTrackSearch) trackSearchQuery else "",
                                 inLibrary = inLibrary,
                                 isUserOwnPlaylist = isUserOwnPlaylist,
+                                hasPartialLibraryAlbum = hasPartialLibraryAlbum,
+                                showFullCatalogAlbum = showFullCatalogAlbum,
+                                libraryTrackCount = current.tracks.size,
+                                fullCatalogTrackCount = fullCatalog?.tracks?.size ?: 0,
+                                onToggleShowFullAlbum = { showFullCatalogAlbum = it },
                                 favoriteOverrides = favMap,
                                 baseCoverColor = baseCoverColor,
                                 cardBg = cardBg,
@@ -545,6 +583,11 @@ private fun CollectionContent(
     searchQuery: String,
     inLibrary: Boolean,
     isUserOwnPlaylist: Boolean,
+    hasPartialLibraryAlbum: Boolean = false,
+    showFullCatalogAlbum: Boolean = false,
+    libraryTrackCount: Int = 0,
+    fullCatalogTrackCount: Int = 0,
+    onToggleShowFullAlbum: (Boolean) -> Unit = {},
     favoriteOverrides: Map<String, Boolean>,
     baseCoverColor: Color,
     cardBg: Color,
@@ -993,6 +1036,74 @@ private fun CollectionContent(
                         Spacer(Modifier.height(18.dp))
                     }
                 }
+                }
+            }
+        }
+
+        if (hasPartialLibraryAlbum) {
+            item(key = "library_full_album_toggle") {
+                Surface(
+                    shape = CircleShape,
+                    color = tonalBtnBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val libSelected = !showFullCatalogAlbum
+                        Surface(
+                            shape = CircleShape,
+                            color = if (libSelected) playBtnBg else Color.Transparent,
+                            contentColor = if (libSelected) playBtnFg else onPagePrimary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .clickable { onToggleShowFullAlbum(false) }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 10.dp)
+                            ) {
+                                Text(
+                                    text = "En biblioteca ($libraryTrackCount)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (libSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        val fullSelected = showFullCatalogAlbum
+                        Surface(
+                            shape = CircleShape,
+                            color = if (fullSelected) playBtnBg else Color.Transparent,
+                            contentColor = if (fullSelected) playBtnFg else onPagePrimary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .clickable { onToggleShowFullAlbum(true) }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 10.dp)
+                            ) {
+                                Text(
+                                    text = "Álbum completo ($fullCatalogTrackCount)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (fullSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
