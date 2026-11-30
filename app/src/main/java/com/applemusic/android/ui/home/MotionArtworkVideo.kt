@@ -115,8 +115,8 @@ fun MotionArtworkVideo(
         val trackSelector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                .setMaxVideoSize(1440, 1440)
-                .setMaxVideoBitrate(4_000_000)
+                .setMaxVideoSize(720, 960)
+                .setMaxVideoBitrate(1_800_000)
                 .build()
         }
         val loadControl = DefaultLoadControl.Builder()

@@ -263,9 +263,10 @@ internal class PlaybackMediaSessionBridge(
 
     private fun publishMetadataAndNotification(state: PlaybackUiState) {
         val item = state.currentItem ?: return
+        val keepForeground = state.isPlaying || state.isBuffering
         val signature = listOf(
             item.id, item.title, item.subtitle, state.durationMs / 1000L, state.contextTitle,
-            state.isAutoplayItem, state.isPlaying, System.identityHashCode(cachedArtwork)
+            state.isAutoplayItem, state.isPlaying, keepForeground, System.identityHashCode(cachedArtwork)
         ).joinToString("|")
         if (signature == lastMetadataSignature) return
         lastMetadataSignature = signature
@@ -334,12 +335,12 @@ internal class PlaybackMediaSessionBridge(
         cachedArtwork?.let { builder.setLargeIcon(it) }
 
         val notification = builder.build()
-        // Servicio en primer plano mientras suena: evita que Android le corte red/CPU a la app en segundo
-        // plano (la canción se cortaba y luego regresaba). En pausa sale del primer plano.
-        if (state.isPlaying) {
+        // Servicio en primer plano mientras suena o carga buffer: evita que Android corte red/CPU en segundo
+        // plano o bloquee el reinicio del servicio al cambiar de pista. En pausa espera un margen antes de salir.
+        if (keepForeground) {
             PlaybackForegroundService.enter(context, NOTIFICATION_ID, notification)
         } else {
-            PlaybackForegroundService.exit()
+            PlaybackForegroundService.scheduleExit()
         }
         if (canNotify) {
             runCatching { notificationManager.notify(NOTIFICATION_ID, notification) }

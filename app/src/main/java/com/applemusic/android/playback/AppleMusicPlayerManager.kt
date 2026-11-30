@@ -613,8 +613,8 @@ class AppleMusicPlayerManager(
     }
 
     fun resumeVideoIfIntended() {
-        if (!userIntentPlaying || !_state.value.isVideo || !usingWebEngine) return
-        evalWebJs("try{var mk=MusicKit.getInstance();if(mk&&mk.nowPlayingItem&&!mk.isPlaying){mk.play().catch(function(){});}}catch(e){}")
+        if (!userIntentPlaying || !usingWebEngine) return
+        evalWebJs("try{var mk=MusicKit.getInstance();if(mk&&mk.nowPlayingItem&&!mk.isPlaying&&!window.__amUserPaused){mk.play().catch(function(){});}}catch(e){}")
     }
 
     fun playItem(
@@ -625,6 +625,8 @@ class AppleMusicPlayerManager(
         preloadedTracks: List<HomeItem> = emptyList()
     ) {
         restoredPendingPlay = false
+        pendingResumeSeekMs = -1L
+        nativeMidSongRetries = 0
         nativeFader.cancelAndRestore()
         val request = PlayRequest(item, container, startIndex, shuffle, preloadedTracks)
         pendingRequest = request
@@ -1519,7 +1521,13 @@ class AppleMusicPlayerManager(
         val restoreSessionJs = if (savedUserToken.isNotBlank()) {
             "try{var k='music.ampwebplay.media-user-token';if(window.localStorage&&!localStorage.getItem(k)){localStorage.setItem(k,${JSONObject.quote(savedUserToken)});}}catch(e){}"
         } else ""
-        webPlayerView = WebView(appContext).apply {
+        webPlayerView = object : WebView(appContext) {
+            override fun onWindowVisibilityChanged(visibility: Int) {
+                // Mantener VISIBLE para que Chromium no suspenda ni trabe el decodificador de audio
+                // ni ralentice los temporizadores cuando la app pasa a segundo plano o se apaga la pantalla.
+                super.onWindowVisibilityChanged(View.VISIBLE)
+            }
+        }.apply {
             setBackgroundColor(Color.BLACK)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             isFocusable = false
@@ -1538,6 +1546,8 @@ class AppleMusicPlayerManager(
                 userAgentString = DESKTOP_CHROME_UA
             }
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            onResume()
+            resumeTimers()
             val webView = this
             CookieManager.getInstance().apply {
                 setAcceptCookie(true)
@@ -1737,6 +1747,15 @@ class AppleMusicPlayerManager(
                     }
                 )
             }
+            if (isPlaying && !isBuffering) {
+                val resumeTarget = pendingResumeSeekMs
+                if (resumeTarget > 0L) {
+                    pendingResumeSeekMs = -1L
+                    if (SystemClock.elapsedRealtime() - pendingResumeSeekSetAtMs <= 25_000L && userIntentPlaying) {
+                        mainHandler.post { seekTo(resumeTarget) }
+                    }
+                }
+            }
         }
 
         @JavascriptInterface
@@ -1828,6 +1847,24 @@ class AppleMusicPlayerManager(
 
     private var nativeMidSongRetries = 0
     private val resetMidSongRetries = Runnable { nativeMidSongRetries = 0 }
+    @Volatile
+    private var pendingResumeSeekMs: Long = -1L
+    @Volatile
+    private var pendingResumeSeekSetAtMs: Long = 0L
+
+    private fun applyPendingNativeResumeSeek(controller: MediaPlayerController) {
+        val target = pendingResumeSeekMs
+        if (target <= 0L) return
+        val age = SystemClock.elapsedRealtime() - pendingResumeSeekSetAtMs
+        if (age > 25_000L) {
+            pendingResumeSeekMs = -1L
+            return
+        }
+        if (userIntentPlaying && controller.canSeek()) {
+            pendingResumeSeekMs = -1L
+            seekTo(target)
+        }
+    }
 
     private val nativeListener = object : MediaPlayerController.Listener {
         override fun onPlaybackStateChanged(controller: MediaPlayerController, previousState: Int, currentState: Int) {
@@ -1838,14 +1875,18 @@ class AppleMusicPlayerManager(
                 mainHandler.postDelayed(resetMidSongRetries, 20_000L)
                 if (nativeRejectedWebToken) audioPrefs.edit().remove(KEY_NATIVE_REJECTED_TOKEN).apply()
                 nativeRejectedWebToken = false
+                applyPendingNativeResumeSeek(controller)
             }
             val badge = AudioSpatialCapabilities.mapAudioVariantBadge(controller.audioVariant)
+            val nowMs = SystemClock.elapsedRealtime()
+            val rawPos = controller.currentPosition.coerceAtLeast(0L)
             _state.update {
+                val cleanPos = filterStaleSeekPosition(rawPos, it.positionMs, nowMs)
                 it.copy(
                     isPlaying = currentState == PlaybackState.PLAYING,
                     isBuffering = false,
-                    positionMs = controller.currentPosition.coerceAtLeast(0L),
-                    positionUpdatedAtElapsedMs = SystemClock.elapsedRealtime(),
+                    positionMs = cleanPos,
+                    positionUpdatedAtElapsedMs = nowMs,
                     durationMs = controller.duration.coerceAtLeast(it.durationMs),
                     audioVariantBadge = badge ?: it.audioVariantBadge
                 )
@@ -1853,9 +1894,15 @@ class AppleMusicPlayerManager(
         }
 
         override fun onPlaybackStateUpdated(controller: MediaPlayerController) {
+            if (controller.playbackState == PlaybackState.PLAYING) {
+                applyPendingNativeResumeSeek(controller)
+            }
+            val nowMs = SystemClock.elapsedRealtime()
+            val rawPos = controller.currentPosition.coerceAtLeast(0L)
             _state.update {
+                val cleanPos = filterStaleSeekPosition(rawPos, it.positionMs, nowMs)
                 it.copy(
-                    positionMs = controller.currentPosition.coerceAtLeast(0L),
+                    positionMs = cleanPos,
                     durationMs = controller.duration.coerceAtLeast(it.durationMs)
                 )
             }
@@ -1988,20 +2035,21 @@ class AppleMusicPlayerManager(
                     nativeMidSongRetries++
                     val resumeReq = if (fallbackReq.container != null && !fallbackReq.shuffle && currentQueueIndex >= 0) {
                         fallbackReq.copy(startIndex = currentQueueIndex)
-                    } else if (st.currentItem != null && !fallbackReq.shuffle) {
+                    } else if (st.currentItem != null) {
+                        // Incluso en modo aleatorio, retomar exactamente la canción actual en lugar de barajar de nuevo.
                         PlayRequest(st.currentItem, null, 0, false)
                     } else {
                         fallbackReq
                     }
                     Log.w(TAG, "Error a media canción: retomando en ${resumePosMs} ms (intento $nativeMidSongRetries)")
+                    pendingResumeSeekMs = resumePosMs
+                    pendingResumeSeekSetAtMs = SystemClock.elapsedRealtime()
                     _state.update { it.copy(isBuffering = true) }
                     mainHandler.postDelayed({
                         if (pendingRequest === fallbackReq && !usingWebEngine) {
                             pendingRequest = resumeReq
                             val ctrl = ensureNativeController()
-                            if (ctrl != null && prepareNative(ctrl, resumeReq)) {
-                                mainHandler.postDelayed({ if (userIntentPlaying) seekTo(resumePosMs) }, 1_200L)
-                            } else {
+                            if (ctrl == null || !prepareNative(ctrl, resumeReq)) {
                                 playViaWebMusicKit(resumeReq)
                             }
                         }
@@ -2045,9 +2093,10 @@ class AppleMusicPlayerManager(
         // Oculta toda la UI web de music.apple.com desde el primer milisegundo para que el usuario jamás vea páginas ni menús web.
         val WEB_CLOAK_CSS_JS = """
             (function(){
+              if (document.getElementById('am-cloak-css')) return;
               var d = document.documentElement;
               if (!d) return;
-              var st = document.getElementById('am-cloak-css') || document.createElement('style');
+              var st = document.createElement('style');
               st.id = 'am-cloak-css';
               st.textContent =
                 'html, body { background:#000 !important; margin:0 !important; padding:0 !important; overflow:hidden !important; }' +
@@ -2213,7 +2262,10 @@ class AppleMusicPlayerManager(
                     var attrs = item && item.attributes ? item.attributes : {};
                     var itemType = item && item.type ? String(item.type).toLowerCase() : '';
                     var isVideo = itemType.indexOf('video') !== -1 || itemType.indexOf('movie') !== -1 || attrs.hasVideo === true;
-                    window.__amEnsureVideoStage(mk, isVideo);
+                    if (isVideo !== window.__amLastIsVideo || isVideo) {
+                      window.__amLastIsVideo = isVideo;
+                      window.__amEnsureVideoStage(mk, isVideo);
+                    }
                     var art = (attrs.artwork && attrs.artwork.url)
                       ? attrs.artwork.url
                           .replace('{w}', isVideo ? '1280' : '1000')
@@ -2284,7 +2336,6 @@ class AppleMusicPlayerManager(
                       isAutoplay,
                       Number(window.__amActiveEpoch || 0)
                     );
-                    serializeQueue();
                   } catch (e) {}
                 }
                 window.__amEmitState = emit;
@@ -2357,6 +2408,7 @@ class AppleMusicPlayerManager(
                 }
                 function hookMetadataTracks() {
                   try {
+                    if (!window.__amLiveStationMode) return;
                     var els = document.querySelectorAll('audio,video');
                     for (var n = 0; n < els.length; n++) {
                       var tts = els[n].textTracks;
@@ -2380,7 +2432,7 @@ class AppleMusicPlayerManager(
                     }
                   } catch (e) {}
                 }
-                setInterval(hookMetadataTracks, 1500);
+                setInterval(hookMetadataTracks, 2000);
                 try {
                   mk.addEventListener('metadataDidChange', function(e) {
                     try {
@@ -2394,18 +2446,7 @@ class AppleMusicPlayerManager(
                   });
                 } catch (e) {}
 
-                try {
-                  mk.addEventListener('playbackStateDidChange', emit);
-                  mk.addEventListener('mediaItemDidChange', emit);
-                  mk.addEventListener('playbackTimeDidChange', emit);
-                  mk.addEventListener('queueItemsDidChange', serializeQueue);
-                  mk.addEventListener('queuePositionDidChange', serializeQueue);
-                  mk.addEventListener('autoplayEnabledDidChange', serializeQueue);
-                  mk.addEventListener('repeatModeDidChange', serializeQueue);
-                  mk.addEventListener('shuffleModeDidChange', serializeQueue);
-                } catch (e) {}
-                setInterval(emit, 350);
-                setInterval(function() {
+                function emitTime() {
                   try {
                     if (window.__amSwitchingQueue) return;
                     if (!(mk.isPlaying === true || mk.playbackState === 2)) return;
@@ -2420,11 +2461,49 @@ class AppleMusicPlayerManager(
                     var pos = Math.round(tSec * 1000);
                     if (pos !== window.__amLastPosMs) {
                       window.__amLastPosMs = pos;
+                      window.__amLastProgressAt = Date.now();
                       var dur = Math.round((mk.currentPlaybackDuration || 0) * 1000);
                       AMPlayerBridge.onTime(pos, dur);
                     }
                   } catch (e) {}
-                }, 100);
+                }
+
+                try {
+                  mk.addEventListener('playbackStateDidChange', emit);
+                  mk.addEventListener('mediaItemDidChange', function() { emit(); serializeQueue(); });
+                  mk.addEventListener('playbackTimeDidChange', emitTime);
+                  mk.addEventListener('queueItemsDidChange', serializeQueue);
+                  mk.addEventListener('queuePositionDidChange', serializeQueue);
+                  mk.addEventListener('autoplayEnabledDidChange', serializeQueue);
+                  mk.addEventListener('repeatModeDidChange', serializeQueue);
+                  mk.addEventListener('shuffleModeDidChange', serializeQueue);
+                } catch (e) {}
+                setInterval(emit, 1000);
+                setInterval(emitTime, 250);
+                // Vigilancia suave de cortes/trabones en WebView: si el usuario no pausó y el audio se congeló > 6 s, reanudar sin reiniciar desde 0.
+                window.__amLastProgressAt = Date.now();
+                window.__amLastRecoverAt = 0;
+                setInterval(function() {
+                  try {
+                    if (window.__amUserPaused || window.__amSwitchingQueue || !mk.nowPlayingItem) return;
+                    var now = Date.now();
+                    if ((now - window.__amLastRecoverAt) < 10000) return;
+                    var stalledPlaying = (mk.isPlaying === true || mk.playbackState === 2) &&
+                      window.__amLastPosMs > 1000 && (now - window.__amLastProgressAt) > 6500;
+                    var unexpectedPause = (mk.playbackState === 3 || mk.playbackState === 8) &&
+                      (now - window.__amLastProgressAt) > 6500;
+                    if (stalledPlaying || unexpectedPause) {
+                      window.__amLastRecoverAt = now;
+                      var resumeSec = Math.max(0, (window.__amLastPosMs || 0) / 1000);
+                      mk.play().then(function() {
+                        if (resumeSec > 2 && mk.currentPlaybackTime < 1.5) {
+                          try { mk.seekToTime(resumeSec); } catch (e) {}
+                        }
+                      }).catch(function() {});
+                    }
+                  } catch (e) {}
+                }, 3000);
+                serializeQueue();
                 AMPlayerBridge.onReady();
               }
               init();

@@ -649,9 +649,12 @@ fun ExpandedNowPlayingScreen(
     val onPlayerPrimary = Color.White
     val onPlayerMuted = Color.White.copy(alpha = 0.80f)
 
+    var playerRootTopPx by remember { mutableFloatStateOf(0f) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned { playerRootTopPx = it.boundsInRoot().top }
             .background(fallbackBg)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -702,9 +705,10 @@ fun ExpandedNowPlayingScreen(
         val twoPane = adaptive.useTwoPane
         val compactHeight = adaptive.isCompactHeight
         val mainControlHeight = if (compactHeight) 60.dp else 76.dp
-        // Portada "estilo álbum": de borde a borde arriba (detrás de la barra superior) y desvaneciéndose hacia
-        // el fondo, como en la página de un álbum. Solo en teléfono vertical con la portada visible.
+        // Portada inmersiva: de borde a borde dentro del espacio reservado entre la cabecera y el título,
+        // respetando su proporción natural para no recortar ni tapar los controles.
         val heroMode = immersiveCover && !twoPane && !adaptive.isTablet && centerMode == NowPlayingCenterMode.ARTWORK && !playback.isVideo
+        var heroTopPx by remember { mutableFloatStateOf(0f) }
         var heroBottomPx by remember { mutableFloatStateOf(0f) }
         val dockHeight = if (compactHeight) 46.dp else 54.dp
 
@@ -898,12 +902,16 @@ fun ExpandedNowPlayingScreen(
                         }
                     }
                 } else if (heroMode) {
-                    // La portada se dibuja de borde a borde detrás (ver "hero" más abajo); aquí solo se reserva el
-                    // espacio y se mide hasta dónde llega para que el desvanecido termine antes del título.
+                    // La portada se dibuja de borde a borde detrás (ver "hero" más abajo); aquí se mide
+                    // el espacio exacto entre la cabecera y el título para que nunca tape ninguno de los dos.
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .onGloballyPositioned { heroBottomPx = it.boundsInRoot().bottom }
+                            .onGloballyPositioned { coords ->
+                                val b = coords.boundsInRoot()
+                                heroTopPx = (b.top - playerRootTopPx).coerceAtLeast(0f)
+                                heroBottomPx = (b.bottom - playerRootTopPx).coerceAtLeast(0f)
+                            }
                     )
                 } else {
                     // La portada animada puede ser vertical (3:4): la caja adopta su proporción real y el video
@@ -932,7 +940,7 @@ fun ExpandedNowPlayingScreen(
                             if (!motionCoverUrl.isNullOrBlank()) {
                                 MotionArtworkVideo(
                                     videoUrl = motionCoverUrl,
-                                    isActive = centerMode == NowPlayingCenterMode.ARTWORK,
+                                    isActive = centerMode == NowPlayingCenterMode.ARTWORK && playback.isPlaying,
                                     fitInside = true,
                                     onVideoAspect = { motionAspect = it },
                                     modifier = Modifier.fillMaxSize()
@@ -1526,65 +1534,67 @@ fun ExpandedNowPlayingScreen(
             }
         }
 
-        // Hero de portada a pantalla completa (estilo página de álbum), debajo de todos los controles.
+        // Portada inmersiva de borde a borde, acotada estrictamente entre la cabecera y el título
+        // para que no sea desproporcionadamente grande ni colapse sobre los controles.
         val density = LocalDensity.current
         AnimatedVisibility(
-            visible = heroMode && heroBottomPx > 0f,
+            visible = heroMode && heroBottomPx > heroTopPx,
             enter = fadeIn(tween(320)),
             exit = fadeOut(tween(220))
         ) {
-            val heroHeight = with(density) { heroBottomPx.toDp() } + 36.dp
             val heroCoverUrl = remember(item.artworkUrl) {
                 item.artworkUrl?.replace(Regex("/\\d+x\\d+([a-zA-Z]*)\\."), "/1200x1200$1.")
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(heroHeight)
-                    .graphicsLayer {
-                        translationX = artworkOffsetX
-                        compositingStrategy = CompositingStrategy.Offscreen
-                    }
-                    .drawWithContent {
-                        drawContent()
-                        // Se funde con el fondo difuminado (sin corte) en el último tramo, antes del título.
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0f to Color.Black,
-                                0.70f to Color.Black,
-                                1f to Color.Transparent
-                            ),
-                            blendMode = BlendMode.DstIn
-                        )
-                    }
-            ) {
-                if (!heroCoverUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = heroCoverUrl,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                if (!motionCoverUrl.isNullOrBlank()) {
-                    MotionArtworkVideo(
-                        videoUrl = motionCoverUrl,
-                        isActive = centerMode == NowPlayingCenterMode.ARTWORK,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                // Sombra superior suave para que los botones de arriba se lean sin tapar la portada.
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val slotTopDp = with(density) { heroTopPx.coerceAtLeast(0f).toDp() }
+                val slotHeightDp = with(density) { (heroBottomPx - heroTopPx).coerceAtLeast(0f).toDp() }
+                val hasMotion = !motionCoverUrl.isNullOrBlank()
+                val targetAspect = if (hasMotion) motionAspect.coerceIn(0.75f, 1.5f) else 1f
+                val naturalHeight = maxWidth / targetAspect
+                val heroHeight = minOf(slotHeightDp, naturalHeight)
+                val heroTopOffset = slotTopDp + ((slotHeightDp - heroHeight) / 2f).coerceAtLeast(0.dp)
+
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Black.copy(alpha = 0.50f),
-                                0.16f to Color.Black.copy(alpha = 0.18f),
-                                0.30f to Color.Transparent
+                        .offset(y = heroTopOffset)
+                        .fillMaxWidth()
+                        .height(heroHeight)
+                        .graphicsLayer {
+                            translationX = artworkOffsetX
+                            compositingStrategy = CompositingStrategy.Offscreen
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            // Fundido suave arriba y abajo para integrarse con el fondo sin tapar cabecera ni título.
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    0.07f to Color.Black,
+                                    0.84f to Color.Black,
+                                    1f to Color.Transparent
+                                ),
+                                blendMode = BlendMode.DstIn
                             )
+                        }
+                ) {
+                    if (!heroCoverUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = heroCoverUrl,
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
-                )
+                    }
+                    if (!motionCoverUrl.isNullOrBlank()) {
+                        MotionArtworkVideo(
+                            videoUrl = motionCoverUrl,
+                            isActive = centerMode == NowPlayingCenterMode.ARTWORK && playback.isPlaying,
+                            fitInside = true,
+                            onVideoAspect = { motionAspect = it },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
             }
         }
 

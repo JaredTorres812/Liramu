@@ -207,7 +207,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         // Salir de la app (o cerrar PiP) no debe detener lo que suena.
         val pb = homeViewModel.playbackState.value
-        if (pb.isVideo && pb.isPlaying) {
+        if ((pb.isVideo || pb.usingWebPlayback) && pb.isPlaying) {
             window.decorView.postDelayed({ homeViewModel.resumeVideoIfIntended() }, 400L)
         }
     }
