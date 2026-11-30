@@ -430,47 +430,46 @@ class AppSettingsManager(context: Context) {
 
     private fun applyKaraokeAudioEffect(amount: Float) {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-            val appliedWithDp = runCatching {
+            runCatching {
                 if (amount <= 0.01f) {
                     karaokeDynamics?.enabled = false
-                    return@runCatching true
+                } else {
+                    val dp = karaokeDynamics ?: run {
+                        val cfg = android.media.audiofx.DynamicsProcessing.Config.Builder(
+                            android.media.audiofx.DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                            2,
+                            true, KARAOKE_BAND_CUTOFFS.size,
+                            false, 0,
+                            true, KARAOKE_BAND_CUTOFFS.size,
+                            false
+                        ).build()
+                        android.media.audiofx.DynamicsProcessing(0, 0, cfg).also { karaokeDynamics = it }
+                    }
+                    val preEq = android.media.audiofx.DynamicsProcessing.Eq(true, true, KARAOKE_BAND_CUTOFFS.size)
+                    val postEq = android.media.audiofx.DynamicsProcessing.Eq(true, true, KARAOKE_BAND_CUTOFFS.size)
+                    for (i in KARAOKE_BAND_CUTOFFS.indices) {
+                        val preGainDb = KARAOKE_PRE_GAINS_DB[i] * amount
+                        val postGainDb = KARAOKE_POST_GAINS_DB[i] * amount
+                        preEq.setBand(
+                            i,
+                            android.media.audiofx.DynamicsProcessing.EqBand(true, KARAOKE_BAND_CUTOFFS[i], preGainDb)
+                        )
+                        postEq.setBand(
+                            i,
+                            android.media.audiofx.DynamicsProcessing.EqBand(true, KARAOKE_BAND_CUTOFFS[i], postGainDb)
+                        )
+                    }
+                    dp.setPreEqAllChannelsTo(preEq)
+                    dp.setPostEqAllChannelsTo(postEq)
+                    dp.enabled = true
                 }
-                val dp = karaokeDynamics ?: run {
-                    val cfg = android.media.audiofx.DynamicsProcessing.Config.Builder(
-                        android.media.audiofx.DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                        2,
-                        false, 0,
-                        false, 0,
-                        true, KARAOKE_BAND_CUTOFFS.size,
-                        false
-                    ).build()
-                    android.media.audiofx.DynamicsProcessing(0, 0, cfg).also { karaokeDynamics = it }
-                }
-                val postEq = android.media.audiofx.DynamicsProcessing.Eq(true, true, KARAOKE_BAND_CUTOFFS.size)
-                for (i in KARAOKE_BAND_CUTOFFS.indices) {
-                    val gainDb = KARAOKE_BAND_GAINS_DB[i] * amount
-                    postEq.setBand(
-                        i,
-                        android.media.audiofx.DynamicsProcessing.EqBand(true, KARAOKE_BAND_CUTOFFS[i], gainDb)
-                    )
-                }
-                dp.setPostEqAllChannelsTo(postEq)
-                dp.enabled = true
-                true
             }.onFailure { err ->
-                Log.w(TAG, "DynamicsProcessing Karaoke fallback a EQ: ${err.message}")
-            }.getOrDefault(false)
-
-            if (appliedWithDp) {
-                if (karaokeUsingEqFallback) {
-                    karaokeUsingEqFallback = false
-                    restoreUserEqState()
-                }
-                return
+                Log.w(TAG, "DynamicsProcessing Karaoke error: ${err.message}")
             }
         }
 
-        // Respaldo con Equalizer estándar si DynamicsProcessing no está disponible en el dispositivo.
+        // Aplicar también en el Equalizer del sistema para reforzar el corte vocal y garantizar efecto
+        // en fabricantes (p. ej. Samsung/Xiaomi) donde DynamicsProcessing en sesión 0 tiene menor peso.
         val eq = eqEngine ?: return
         if (amount <= 0.01f) {
             if (karaokeUsingEqFallback) {
@@ -486,10 +485,10 @@ class AppSettingsManager(context: Context) {
             for (b in 0 until numBands) {
                 val centerHz = eq.getCenterFreq(b.toShort()) / 1000
                 val targetMb = when {
-                    centerHz in 350..3200 -> (eqState.minLevelMb * amount).toInt()
-                    centerHz < 200 -> (250f * amount).toInt().coerceAtMost(eqState.maxLevelMb)
-                    centerHz > 6000 -> (200f * amount).toInt().coerceAtMost(eqState.maxLevelMb)
-                    else -> 0
+                    centerHz in 250..4500 -> (eqState.minLevelMb * amount).toInt()
+                    centerHz < 220 -> (450f * amount).toInt().coerceAtMost(eqState.maxLevelMb)
+                    centerHz > 5500 -> (350f * amount).toInt().coerceAtMost(eqState.maxLevelMb)
+                    else -> (eqState.minLevelMb * 0.65f * amount).toInt()
                 }
                 eq.setBandLevel(b.toShort(), targetMb.coerceIn(eqState.minLevelMb, eqState.maxLevelMb).toShort())
             }
@@ -534,11 +533,15 @@ class AppSettingsManager(context: Context) {
         const val KEY_USER_PROFILE_JSON = "user_profile_json"
 
         val KARAOKE_BAND_CUTOFFS = floatArrayOf(
-            80f, 160f, 320f, 600f, 1000f, 1600f, 2500f, 3800f, 7500f, 14000f
+            80f, 160f, 300f, 550f, 950f, 1500f, 2400f, 3800f, 7500f, 14000f
         )
-        // Perfil de atenuación vocal: baja fuerte el rango de voz (600 Hz – 2.5 kHz) y realza suavemente la base instrumental.
-        val KARAOKE_BAND_GAINS_DB = floatArrayOf(
-            2.5f, 2.0f, -4.0f, -12.5f, -15.5f, -15.5f, -13.0f, -6.5f, 2.0f, 2.5f
+        // Doble etapa PreEq + PostEq: atenuación profunda (-30 a -36 dB) en la banda vocal (300 Hz – 3.8 kHz)
+        // y realce de graves/agudos para mantener la base instrumental con presencia.
+        val KARAOKE_PRE_GAINS_DB = floatArrayOf(
+            2.5f, 2.0f, -10.0f, -16.0f, -18.0f, -18.0f, -16.0f, -11.0f, 1.5f, 2.0f
+        )
+        val KARAOKE_POST_GAINS_DB = floatArrayOf(
+            2.0f, 1.5f, -8.0f, -14.0f, -18.0f, -18.0f, -15.0f, -9.0f, 2.0f, 2.0f
         )
     }
 }
