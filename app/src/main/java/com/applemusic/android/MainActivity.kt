@@ -1249,8 +1249,11 @@ private fun VideoWebViewHost(
             }
         },
         update = { host ->
-            if (containerRef !== host) containerRef = host
-            attachHost(host)
+            // Solo re-adjuntar si cambió el contenedor (antes se hacía en cada recomposición = cada 400 ms).
+            if (containerRef !== host) {
+                containerRef = host
+                attachHost(host)
+            }
         }
     )
 }

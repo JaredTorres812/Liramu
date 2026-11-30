@@ -73,13 +73,14 @@ internal class PlaybackMediaSessionBridge(
     private var artworkJob: Job? = null
     private var lastState: PlaybackUiState = PlaybackUiState()
     // Firmas de lo último publicado: el reproductor llama a update() cada 400 ms y antes se reenviaba TODO
-    // (cola de 50 pistas, metadatos con portada de 1024 px y notificación) en cada llamada. Ese tráfico al
+    // (cola de 50 pistas, metadatos con portada en grande y notificación) en cada llamada. Ese tráfico al
     // sistema y el reescalado de la portada en el hilo principal provocaban trabones en la reproducción.
     private var lastQueueSignature: Int? = null
     private var lastPlaybackSignature: String? = null
     private var lastPublishedPositionMs: Long = 0L
     private var lastPublishedAtElapsedMs: Long = 0L
     private var lastMetadataSignature: String? = null
+
 
     private val actionReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -382,15 +383,15 @@ internal class PlaybackMediaSessionBridge(
         val hiResUrl = toHighResArtworkUrl(url)
         val req = ImageRequest.Builder(context)
             .data(hiResUrl)
-            .size(1024)
+            .size(640)
             .allowHardware(false)
             .build()
         val drawable = (context.imageLoader.execute(req) as? SuccessResult)?.drawable ?: return null
         if (drawable is android.graphics.drawable.BitmapDrawable && drawable.bitmap != null) {
             return@runCatching drawable.bitmap.copy(Bitmap.Config.ARGB_8888, false)
         }
-        val width = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceIn(512, 1024) ?: 1024
-        val height = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceIn(512, 1024) ?: 1024
+        val width = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceIn(320, 640) ?: 640
+        val height = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceIn(320, 640) ?: 640
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         drawable.setBounds(0, 0, width, height)
