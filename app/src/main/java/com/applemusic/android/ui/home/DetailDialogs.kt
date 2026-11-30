@@ -1847,7 +1847,7 @@ fun ReplayDetailDialog(
                             item(key = "replay_top_songs") {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     ReplaySectionTitle(if (strings.isEnglish) "Top Songs" else "Top canciones")
-                                    val songs = current.topSongs.take(15)
+                                    val songs = current.topSongs
                                     val maxPlays = (songs.firstOrNull()?.playCount ?: 1).coerceAtLeast(1)
                                     val playsUnit = if (strings.isEnglish) "plays" else "rep."
                                     Column(

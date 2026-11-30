@@ -161,7 +161,7 @@ interface AmpApiService {
         @Query("views") views: String = "latest-release,top-songs,featured-albums,full-albums,singles,live-albums,compilation-albums,appears-on-albums,featured-playlists,playlists,top-music-videos,music-videos,similar-artists",
         @Query("extend") extend: String = "artistBio,bornOrFormed,editorialArtwork,editorialVideo,hero,origin",
         @Query("include[songs]") includeSongs: String = "albums",
-        @Query("limit[artists:top-songs]") topSongsLimit: Int = 20,
+        @Query("limit[artists:top-songs]") topSongsLimit: Int = 50,
         @Query("art[url]") artUrl: String = "c,f",
         @Query("l") locale: String? = null,
         @Query("platform") platform: String = "web"

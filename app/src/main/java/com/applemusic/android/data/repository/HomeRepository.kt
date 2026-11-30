@@ -826,16 +826,17 @@ class HomeRepository(
         return runCatching { loadArtist(artistId)?.artworkUrl?.takeIf { it.isNotBlank() } }.getOrNull()
     }
 
-    /** Carga la página de artista (resolviendo también `library-artists` `r.*`). */
+    /** Carga la página de artista (resolviendo también `library-artists` `r.*`) y jala todas las páginas de Top Songs. */
     suspend fun loadArtist(artistId: String): ArtistDetail? {
         artistCache[artistId]?.let { return it }
         val creds = tokenManager.getCredentials()
         val sf = creds.storefront.ifBlank { DEFAULT_STOREFRONT }
         val localeTag = locale()
-        readDiskCache("artist_v2_${sf}_$artistId", ARTIST_CACHE_TTL_MS)?.let { cachedBody ->
+        readDiskCache("artist_v3_${sf}_$artistId", ARTIST_CACHE_TTL_MS)?.let { cachedBody ->
             ArtistDetail.parse(cachedBody)?.let { parsed ->
-                artistCache[artistId] = parsed
-                return parsed
+                val enriched = enrichArtistTopSongs(parsed, cachedBody)
+                artistCache[artistId] = enriched
+                return enriched
             }
         }
         if (artistId.startsWith("r.")) {
@@ -849,11 +850,11 @@ class HomeRepository(
                         artistCache[artistId] = cached
                         return cached
                     }
-                    val catBody = readDiskCache("artist_v2_${sf}_$catalogId", ARTIST_CACHE_TTL_MS)
+                    val catBody = readDiskCache("artist_v3_${sf}_$catalogId", ARTIST_CACHE_TTL_MS)
                         ?: runCatching {
                             ampApiService.getArtistRaw(sf, catalogId, locale = localeTag).string()
-                        }.getOrNull()?.also { writeDiskCache("artist_v2_${sf}_$catalogId", it) }
-                    val parsed = catBody?.let { ArtistDetail.parse(it) }
+                        }.getOrNull()?.also { writeDiskCache("artist_v3_${sf}_$catalogId", it) }
+                    val parsed = catBody?.let { ArtistDetail.parse(it)?.let { d -> enrichArtistTopSongs(d, it) } }
                     if (parsed != null) {
                         artistCache[catalogId] = parsed
                         artistCache[artistId] = parsed
@@ -871,8 +872,36 @@ class HomeRepository(
         val body = runCatching {
             ampApiService.getArtistRaw(sf, artistId, locale = localeTag).string()
         }.onFailure { Log.w(TAG, "artist error", it) }.getOrNull() ?: return null
-        writeDiskCache("artist_v2_${sf}_$artistId", body)
-        return ArtistDetail.parse(body)?.also { artistCache[artistId] = it }
+        writeDiskCache("artist_v3_${sf}_$artistId", body)
+        return ArtistDetail.parse(body)?.let { enrichArtistTopSongs(it, body) }?.also { artistCache[artistId] = it }
+    }
+
+    /** Recorre todas las páginas `next` de `views.top-songs` para no limitar las canciones populares del artista. */
+    private suspend fun enrichArtistTopSongs(detail: ArtistDetail, artistRawBody: String): ArtistDetail {
+        val firstNext = runCatching {
+            val root = JSONObject(artistRawBody)
+            val dataArr = root.optJSONArray("data") ?: return@runCatching null
+            dataArr.optJSONObject(0)
+                ?.optJSONObject("views")
+                ?.optJSONObject("top-songs")
+                ?.optString("next")
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: return detail
+
+        val collected = detail.topSongs.toMutableList()
+        var nextUrl: String? = firstNext
+        var pages = 0
+        while (!nextUrl.isNullOrBlank() && pages < 12) {
+            val pageBody = runCatching {
+                ampApiService.getByUrlRaw(nextUrl!!.removePrefix("/")).string()
+            }.getOrNull() ?: break
+            val (pageItems, followingNext) = WebHomeParser.parseLibraryList(pageBody)
+            if (pageItems.isEmpty()) break
+            collected += pageItems
+            nextUrl = followingNext?.takeIf { it != nextUrl }
+            pages++
+        }
+        return detail.copy(topSongs = collected.distinctBy { it.id })
     }
 
     /** Categorías visuales oficiales de Apple Music para la vista inicial de Buscar. */
@@ -1779,7 +1808,7 @@ class HomeRepository(
         if (!albumId.isNullOrBlank()) {
             val albumMotion = runCatching {
                 loadMediaDetail(HomeItem(id = albumId, type = "albums", title = "", subtitle = "", artworkUrl = null))
-            }.getOrNull()?.let { it.motionSquareUrl ?: it.motionTallUrl }
+            }.getOrNull()?.let { it.motionTallUrl ?: it.motionSquareUrl }
             if (!albumMotion.isNullOrBlank()) {
                 songMotionCache[cacheKey] = albumMotion
                 return albumMotion
@@ -1797,7 +1826,7 @@ class HomeRepository(
 
     private fun extractMotionFromEditorialVideo(ev: JSONObject?): String? {
         if (ev == null) return null
-        for (vKey in listOf("motionDetailSquare", "motionSquareVideo1x1", "motionDetailTall", "motionTallVideo3x4")) {
+        for (vKey in listOf("motionDetailTall", "motionTallVideo3x4", "motionDetailSquare", "motionSquareVideo1x1")) {
             val url = ev.optJSONObject(vKey)?.optString("video")?.takeIf { it.isNotBlank() }
             if (url != null) return url
         }

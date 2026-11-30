@@ -589,7 +589,7 @@ private fun CollectionContent(
         title = album.title.ifBlank { seed.title },
         subtitle = album.artistName.ifBlank { seed.subtitle },
         artworkUrl = album.artworkUrl ?: seed.artworkUrl,
-        motionArtworkUrl = album.motionSquareUrl ?: album.motionTallUrl ?: seed.motionArtworkUrl
+        motionArtworkUrl = album.motionTallUrl ?: album.motionSquareUrl ?: seed.motionArtworkUrl
     )
     val queryTrimmed = searchQuery.trim()
     val multiDisc = queryTrimmed.isEmpty() && !album.isPlaylist && album.tracks.map { it.disc }.distinct().size > 1

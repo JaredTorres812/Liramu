@@ -1534,75 +1534,70 @@ fun ExpandedNowPlayingScreen(
             }
         }
 
-        // Portada inmersiva de borde a borde: se funde con suavidad arriba y abajo (sin verse cortada
-        // como un cuadrado rígido) y se mantiene acotada para no tapar la cabecera ni invadir el título.
+        // Portada inmersiva estilo Apple Music: arranca desde el borde superior de la pantalla (y = 0),
+        // llega justo hasta encima del título y se funde suavemente hacia el fondo sin tapar controles.
         val density = LocalDensity.current
         AnimatedVisibility(
-            visible = heroMode && heroBottomPx > heroTopPx,
+            visible = heroMode && heroBottomPx > 0f,
             enter = fadeIn(tween(320)),
             exit = fadeOut(tween(220))
         ) {
             val heroCoverUrl = remember(item.artworkUrl) {
                 item.artworkUrl?.replace(Regex("/\\d+x\\d+([a-zA-Z]*)\\."), "/1200x1200$1.")
             }
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val slotTopDp = with(density) { heroTopPx.coerceAtLeast(0f).toDp() }
-                val slotBottomDp = with(density) { heroBottomPx.coerceAtLeast(0f).toDp() }
-                val hasMotion = !motionCoverUrl.isNullOrBlank()
-                // Extender suavemente un poco hacia arriba (fundido detrás de la cabecera) y llegar justo antes del título.
-                val softTopDp = (slotTopDp - 44.dp).coerceAtLeast(0.dp)
-                val softBottomDp = slotBottomDp + 6.dp
-                val maxBandHeight = (softBottomDp - softTopDp).coerceAtLeast(0.dp)
-                val targetHeight = if (hasMotion) {
-                    maxWidth / motionAspect.coerceIn(0.72f, 1.35f)
-                } else {
-                    maxWidth * 1.16f
+            val heroHeight = with(density) { heroBottomPx.coerceAtLeast(0f).toDp() } + 8.dp
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(heroHeight)
+                    .graphicsLayer {
+                        translationX = artworkOffsetX
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        // Fundido suave solo en el tramo inferior para integrarse con el fondo justo antes del título.
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0f to Color.Black,
+                                0.68f to Color.Black,
+                                0.88f to Color.Black.copy(alpha = 0.28f),
+                                1f to Color.Transparent
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+            ) {
+                if (!heroCoverUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = heroCoverUrl,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
-                val heroHeight = minOf(maxBandHeight, targetHeight)
-                val heroTopOffset = (softBottomDp - heroHeight).coerceAtLeast(softTopDp)
-
+                if (!motionCoverUrl.isNullOrBlank()) {
+                    MotionArtworkVideo(
+                        videoUrl = motionCoverUrl,
+                        isActive = centerMode == NowPlayingCenterMode.ARTWORK && playback.isPlaying,
+                        fitInside = false,
+                        onVideoAspect = { motionAspect = it },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                // Velo superior muy sutil para mantener legibles los botones de cabecera sin cortar la portada.
                 Box(
                     modifier = Modifier
-                        .offset(y = heroTopOffset)
-                        .fillMaxWidth()
-                        .height(heroHeight)
-                        .graphicsLayer {
-                            translationX = artworkOffsetX
-                            compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            // Fundido amplio arriba y abajo para integrarse de forma orgánica sin bordes duros.
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0f to Color.Transparent,
-                                    0.18f to Color.Black,
-                                    0.68f to Color.Black,
-                                    0.92f to Color.Black.copy(alpha = 0.25f),
-                                    1f to Color.Transparent
-                                ),
-                                blendMode = BlendMode.DstIn
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.38f),
+                                0.14f to Color.Black.copy(alpha = 0.12f),
+                                0.26f to Color.Transparent
                             )
-                        }
-                ) {
-                    if (!heroCoverUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = heroCoverUrl,
-                            contentDescription = item.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
                         )
-                    }
-                    if (!motionCoverUrl.isNullOrBlank()) {
-                        MotionArtworkVideo(
-                            videoUrl = motionCoverUrl,
-                            isActive = centerMode == NowPlayingCenterMode.ARTWORK && playback.isPlaying,
-                            fitInside = false,
-                            onVideoAspect = { motionAspect = it },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
+                )
             }
         }
 

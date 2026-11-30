@@ -271,12 +271,25 @@ class AppleMusicPlayerManager(
             }
             val endTrackId = sleepTimerEndOfTrackTrackId
             val activeTrackId = _state.value.currentItem?.id
-            if (endTrackId != null && !activeTrackId.isNullOrBlank() && activeTrackId != endTrackId) {
-                sleepTimerEndOfTrackTrackId = null
-                _state.update { it.copy(sleepTimerEndOfTrack = false) }
-                // Ya empezó la siguiente: pausar y dejarla al inicio para que al reanudar empiece desde 0.
-                pauseForSleepTimer(fadeOut = false)
-                mainHandler.postDelayed({ if (!userIntentPlaying) seekTo(0L) }, 350L)
+            if (endTrackId != null && !activeTrackId.isNullOrBlank()) {
+                val curState = _state.value
+                if (activeTrackId == endTrackId && curState.isPlaying && curState.durationMs > 5_000L) {
+                    val elapsedSinceUpdate = (nowMs - curState.positionUpdatedAtElapsedMs).coerceIn(0L, 1_500L)
+                    val estPos = curState.positionMs + elapsedSinceUpdate
+                    val remaining = curState.durationMs - estPos
+                    if (remaining <= 700L) {
+                        // Detener justo al terminar esta canción, ANTES de que arranque la siguiente.
+                        sleepTimerEndOfTrackTrackId = null
+                        _state.update { it.copy(sleepTimerEndOfTrack = false) }
+                        pauseForSleepTimer(fadeOut = false)
+                    }
+                } else if (activeTrackId != endTrackId) {
+                    // Respaldo por si la pista no reportaba duración y ya saltó a la siguiente.
+                    sleepTimerEndOfTrackTrackId = null
+                    _state.update { it.copy(sleepTimerEndOfTrack = false) }
+                    pauseForSleepTimer(fadeOut = false)
+                    mainHandler.postDelayed({ if (!userIntentPlaying) seekTo(0L) }, 350L)
+                }
             }
 
             // Persistir continuidad de la canción cada 3 s para restaurarla al volver a abrir la app
@@ -2013,7 +2026,13 @@ class AppleMusicPlayerManager(
             }
         }
 
-        override fun onItemEnded(controller: MediaPlayerController, queueItem: PlayerQueueItem, endPosition: Long) = Unit
+        override fun onItemEnded(controller: MediaPlayerController, queueItem: PlayerQueueItem, endPosition: Long) {
+            if (sleepTimerEndOfTrackTrackId != null) {
+                sleepTimerEndOfTrackTrackId = null
+                _state.update { it.copy(sleepTimerEndOfTrack = false) }
+                pauseForSleepTimer(fadeOut = false)
+            }
+        }
 
         override fun onMetadataUpdated(controller: MediaPlayerController, currentItem: PlayerQueueItem) {
             onCurrentItemChanged(controller, null, currentItem)
