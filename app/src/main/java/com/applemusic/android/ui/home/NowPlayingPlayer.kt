@@ -563,7 +563,9 @@ fun ExpandedNowPlayingScreen(
     var motionCoverUrl by remember(item.id, item.catalogId, item.title) {
         mutableStateOf(if (isRadioStream) null else item.motionArtworkUrl)
     }
-    var motionAspect by remember(item.id, item.catalogId, item.title) { mutableFloatStateOf(1f) }
+    // Asumir 3:4 por defecto (priorizamos motionDetailTall) para entrar directo a inmersivo sin parpadeo en cuadro;
+    // si el video resulta ser 1:1, onVideoAspect lo corrige a 1f y lo acomoda en la tarjeta elevada sin recorte.
+    var motionAspect by remember(item.id, item.catalogId, item.title) { mutableFloatStateOf(0.75f) }
     LaunchedEffect(item.id, item.catalogId, item.title, item.subtitle, item.motionArtworkUrl, playback.isVideo) {
         if (playback.isVideo) {
             motionCoverUrl = null
