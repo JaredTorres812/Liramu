@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
@@ -132,6 +133,7 @@ fun AccountConfigSheet(
     onSetLanguageOption: (AppLanguageOption) -> Unit,
     onSetCrossfadeSeconds: (Int) -> Unit,
     onSetAutoMixEnabled: (Boolean) -> Unit,
+    onSetKaraokeEnabled: (Boolean) -> Unit = {},
     onSetImmersivePlayerCover: (Boolean) -> Unit,
     onSetEqualizerEnabled: (Boolean) -> Unit,
     onApplyEqPreset: (Int) -> Unit,
@@ -545,6 +547,43 @@ fun AccountConfigSheet(
                         Switch(
                             checked = settings.autoMixEnabled,
                             onCheckedChange = onSetAutoMixEnabled
+                        )
+                    }
+
+                    // Modo Karaoke (activar o desactivar control de voz en Letras)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onSetKaraokeEnabled(!settings.karaokeEnabled) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Rounded.Mic,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (strings.isEnglish) "Karaoke Mode" else "Modo Karaoke",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (strings.isEnglish) {
+                                    "Show vocal reduction slider on the lyrics screen."
+                                } else {
+                                    "Muestra el control para bajar la voz en la pantalla de letras."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.karaokeEnabled,
+                            onCheckedChange = onSetKaraokeEnabled
                         )
                     }
 

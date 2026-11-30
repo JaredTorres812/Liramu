@@ -2,6 +2,7 @@ package com.applemusic.android.ui.home
 
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Translate
 import com.applemusic.android.ui.theme.LocalAppStrings
 import androidx.compose.runtime.rememberUpdatedState
@@ -475,6 +476,10 @@ fun ExpandedNowPlayingScreen(
     openQueueNonce: Long = 0L,
     /** Portada inmersiva (de borde a borde) o clásica (cuadro), según Configuración. */
     immersiveCover: Boolean = true,
+    /** Modo Karaoke habilitado desde Configuración y nivel de reducción de voz (0..1). */
+    karaokeEnabled: Boolean = false,
+    karaokeVocalReduction: Float = 0f,
+    onSetKaraokeVocalReduction: (Float) -> Unit = {},
     /** (albumId, nombre del álbum) de la canción, para el título de arriba y el acceso al álbum. */
     loadAlbumInfo: suspend (HomeItem) -> Pair<String?, String?> = { null to null },
     onOpenAlbum: (albumId: String, albumTitle: String, artworkUrl: String?) -> Unit = { _, _, _ -> },
@@ -1744,6 +1749,9 @@ fun ExpandedNowPlayingScreen(
                     onNext = onNext,
                     onPrevious = onPrevious,
                     onSeek = onSeek,
+                    karaokeEnabled = karaokeEnabled,
+                    karaokeVocalReduction = karaokeVocalReduction,
+                    onSetKaraokeVocalReduction = onSetKaraokeVocalReduction,
                     embedded = true,
                     modifier = Modifier
                         .weight(if (adaptive.isLandscape) 0.56f else 0.5f)
@@ -2347,7 +2355,10 @@ fun ExpandedNowPlayingScreen(
                 onTogglePlayPause = onTogglePlayPause,
                 onNext = onNext,
                 onPrevious = onPrevious,
-                onSeek = onSeek
+                onSeek = onSeek,
+                karaokeEnabled = karaokeEnabled,
+                karaokeVocalReduction = karaokeVocalReduction,
+                onSetKaraokeVocalReduction = onSetKaraokeVocalReduction
             )
         }
 
@@ -2555,12 +2566,19 @@ private fun FullScreenLyricsPage(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onSeek: (Long) -> Unit,
+    karaokeEnabled: Boolean = false,
+    karaokeVocalReduction: Float = 0f,
+    onSetKaraokeVocalReduction: (Float) -> Unit = {},
     /** Tablet: se muestra como panel al lado de la portada (sin fondo, encabezado ni cápsula de controles). */
     embedded: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
     val latestPlayback by rememberUpdatedState(playback)
+    var showKaraokeBar by remember { mutableStateOf(karaokeVocalReduction > 0.01f) }
+    DisposableEffect(Unit) {
+        onDispose { onSetKaraokeVocalReduction(0f) }
+    }
     var livePositionMs by remember(item.id) {
         val initSince = if (playback.isPlaying && playback.positionUpdatedAtElapsedMs > 0L) {
             (SystemClock.elapsedRealtime() - playback.positionUpdatedAtElapsedMs).coerceIn(0L, 1200L)
@@ -2789,6 +2807,36 @@ private fun FullScreenLyricsPage(
                     }
                 }
 
+                // Botón de Modo Karaoke (solo si el usuario lo activó en Configuración)
+                if (karaokeEnabled) {
+                    val karaokeActive = karaokeVocalReduction > 0.01f
+                    Surface(
+                        shape = CircleShape,
+                        color = if (karaokeActive || showKaraokeBar) accentBg else tonalBg,
+                        contentColor = if (karaokeActive || showKaraokeBar) accentFg else Color.White,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                if (!showKaraokeBar) {
+                                    showKaraokeBar = true
+                                    if (karaokeVocalReduction <= 0.01f) onSetKaraokeVocalReduction(0.8f)
+                                } else {
+                                    showKaraokeBar = false
+                                    onSetKaraokeVocalReduction(0f)
+                                }
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = if (appStrings.isEnglish) "Karaoke Mode" else "Modo Karaoke",
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                }
+
                 // Botón de traducción de letras (TTML nativo + traducción automática al idioma de la app)
                 if (lyrics != null && lyrics.lines.isNotEmpty()) {
                     Surface(
@@ -2819,45 +2867,128 @@ private fun FullScreenLyricsPage(
                 }
             }
 
-            if (embedded && lyrics != null && lyrics.lines.isNotEmpty()) {
+            if (embedded && (karaokeEnabled || (lyrics != null && lyrics.lines.isNotEmpty()))) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (showTranslation) accentBg else tonalBg,
-                        contentColor = if (showTranslation) accentFg else Color.White,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { showTranslation = !showTranslation }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    if (karaokeEnabled) {
+                        val karaokeActive = karaokeVocalReduction > 0.01f
+                        Surface(
+                            shape = CircleShape,
+                            color = if (karaokeActive || showKaraokeBar) accentBg else tonalBg,
+                            contentColor = if (karaokeActive || showKaraokeBar) accentFg else Color.White,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    if (!showKaraokeBar) {
+                                        showKaraokeBar = true
+                                        if (karaokeVocalReduction <= 0.01f) onSetKaraokeVocalReduction(0.8f)
+                                    } else {
+                                        showKaraokeBar = false
+                                        onSetKaraokeVocalReduction(0f)
+                                    }
+                                }
                         ) {
-                            if (isTranslating) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    color = if (showTranslation) accentFg else Color.White,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            } else {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Translate,
+                                    imageVector = Icons.Rounded.Mic,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp)
                                 )
+                                Text(
+                                    text = "Karaoke",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
-                            Text(
-                                text = if (showTranslation) appStrings.translation else appStrings.translate,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold
-                            )
                         }
+                    }
+                    if (lyrics != null && lyrics.lines.isNotEmpty()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (showTranslation) accentBg else tonalBg,
+                            contentColor = if (showTranslation) accentFg else Color.White,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { showTranslation = !showTranslation }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (isTranslating) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = if (showTranslation) accentFg else Color.White,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Translate,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (showTranslation) appStrings.translation else appStrings.translate,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Deslizador compacto de reducción de voz (Modo Karaoke)
+            AnimatedVisibility(visible = karaokeEnabled && showKaraokeBar) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = tonalBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = null,
+                            tint = titleTint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (appStrings.isEnglish) "Vocals" else "Voz",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Slider(
+                            value = 1f - karaokeVocalReduction,
+                            onValueChange = { voiceLevel -> onSetKaraokeVocalReduction(1f - voiceLevel) },
+                            valueRange = 0f..1f,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${((1f - karaokeVocalReduction) * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.width(36.dp)
+                        )
                     }
                 }
             }
