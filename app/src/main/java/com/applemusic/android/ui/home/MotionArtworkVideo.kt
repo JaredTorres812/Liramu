@@ -84,7 +84,12 @@ fun MotionArtworkVideo(
     modifier: Modifier = Modifier,
     isActive: Boolean = true,
     /** Informa la proporción real del video (ancho / alto) para poder mostrarlo completo sin recortes. */
-    onVideoAspect: ((Float) -> Unit)? = null
+    onVideoAspect: ((Float) -> Unit)? = null,
+    /**
+     * true = mostrar el video COMPLETO dentro de la caja (sin recortar logos/títulos del álbum).
+     * false = recorte centrado (llenar la caja).
+     */
+    fitInside: Boolean = false
 ) {
     val cleanUrl = videoUrl?.trim()?.takeIf { it.isNotBlank() } ?: return
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -110,12 +115,12 @@ fun MotionArtworkVideo(
         val trackSelector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                .setMaxVideoSize(1920, 1920)
-                .setMaxVideoBitrate(5_500_000)
+                .setMaxVideoSize(1440, 1440)
+                .setMaxVideoBitrate(4_000_000)
                 .build()
         }
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(1500, 6000, 400, 800)
+            .setBufferDurationsMs(4000, 12000, 500, 1000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -145,7 +150,14 @@ fun MotionArtworkVideo(
         val viewAspect = viewW / viewH
         var scaleX = 1f
         var scaleY = 1f
-        if (videoAspect > viewAspect) {
+        if (fitInside) {
+            // Escala <= 1: el video nunca se sale de su caja (evita que tape la cabecera o el título).
+            if (videoAspect > viewAspect) {
+                scaleY = viewAspect / videoAspect
+            } else {
+                scaleX = videoAspect / viewAspect
+            }
+        } else if (videoAspect > viewAspect) {
             scaleX = videoAspect / viewAspect
         } else {
             scaleY = viewAspect / videoAspect

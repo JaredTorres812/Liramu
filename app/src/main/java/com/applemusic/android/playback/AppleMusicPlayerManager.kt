@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -522,10 +523,7 @@ class AppleMusicPlayerManager(
         val target = activeVideoHost ?: fallbackVideoHost ?: return
         // Mantener siempre VISIBLE en ventana única para que Chromium no pause el decodificador <video> Widevine.
         wv.visibility = View.VISIBLE
-        if (wv.parent === target) {
-            wv.requestLayout()
-            return
-        }
+        if (wv.parent === target) return
         (wv.parent as? ViewGroup)?.removeView(wv)
         target.addView(
             wv,
@@ -1442,10 +1440,43 @@ class AppleMusicPlayerManager(
                         view.evaluateJavascript(WEB_PLAYER_HOOK_JS, null)
                     }
                 }
+
+                // Si Chromium mata o pierde el proceso de render (memoria/decodificador de video al saltar
+                // o al volver a la app), Android cierra TODA la app salvo que devolvamos true aquí.
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    Log.w(TAG, "WebView render process gone (crash=${detail.didCrash()}); recreando reproductor web")
+                    recoverFromWebRendererGone(view)
+                    return true
+                }
             }
             loadUrl("https://music.apple.com/$storefront/home")
         }
         reparentWebPlayerToBestHost()
+    }
+
+    private fun recoverFromWebRendererGone(deadView: WebView) {
+        mainHandler.post {
+            runCatching { (deadView.parent as? ViewGroup)?.removeView(deadView) }
+            runCatching { deadView.destroy() }
+            if (webPlayerView === deadView) webPlayerView = null
+            webPlayerReady = false
+            pendingWebQueueJs = null
+            val st = _state.value
+            _state.update { it.copy(isPlaying = false, isBuffering = false, isVideoFrameReady = false) }
+            if (!usingWebEngine) return@post
+            val resumeReq = pendingRequest?.let { req ->
+                if (req.container != null && st.queuePosition >= 0) req.copy(startIndex = st.queuePosition, shuffle = false) else req
+            }
+            val shouldResume = userIntentPlaying
+            mainHandler.postDelayed({
+                if (webPlayerView != null) return@postDelayed
+                if (shouldResume && resumeReq != null) {
+                    playViaWebMusicKit(resumeReq)
+                } else {
+                    ensureWebPlayer()
+                }
+            }, 700L)
+        }
     }
 
     private fun evalWebJs(js: String) {

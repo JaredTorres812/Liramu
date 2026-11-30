@@ -543,6 +543,7 @@ fun ExpandedNowPlayingScreen(
     var motionCoverUrl by remember(item.id, item.catalogId, item.title) {
         mutableStateOf(if (isRadioStream) null else item.motionArtworkUrl)
     }
+    var motionAspect by remember(item.id, item.catalogId, item.title) { mutableFloatStateOf(1f) }
     LaunchedEffect(item.id, item.catalogId, item.title, item.motionArtworkUrl, playback.isVideo) {
         if (playback.isVideo) {
             motionCoverUrl = null
@@ -857,12 +858,20 @@ fun ExpandedNowPlayingScreen(
                         }
                     }
                 } else {
+                    // La portada animada puede ser vertical (3:4): la caja adopta su proporción real y el video
+                    // se muestra completo (sin recortar el nombre del álbum/artista ni salirse encima de la cabecera).
+                    val hasMotion = !motionCoverUrl.isNullOrBlank()
+                    val coverAspect by animateFloatAsState(
+                        targetValue = if (hasMotion) motionAspect.coerceIn(0.6f, 1.78f) else 1f,
+                        animationSpec = tween(durationMillis = 320),
+                        label = "np_cover_aspect"
+                    )
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = tonalButtonBg,
                         shadowElevation = 14.dp,
                         modifier = Modifier
-                            .aspectRatio(1f)
+                            .aspectRatio(coverAspect)
                             .graphicsLayer { translationX = artworkOffsetX }
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -876,6 +885,8 @@ fun ExpandedNowPlayingScreen(
                                 MotionArtworkVideo(
                                     videoUrl = motionCoverUrl,
                                     isActive = centerMode == NowPlayingCenterMode.ARTWORK,
+                                    fitInside = true,
+                                    onVideoAspect = { motionAspect = it },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }

@@ -73,6 +73,14 @@ internal class PlaybackMediaSessionBridge(
     private var artworkJob: Job? = null
     private var lastState: PlaybackUiState = PlaybackUiState()
 
+    // Claves para publicar en MediaSession/notificación SOLO cuando algo cambia (antes se hacía cada 400 ms:
+    // cola + bitmap + notificación por binder en el hilo principal, lo que trababa la UI y el audio).
+    private var lastQueueKey: Int? = null
+    private var lastPbStateKey: String? = null
+    private var lastPublishedPositionMs: Long = -1L
+    private var lastPublishedAtMs: Long = 0L
+    private var lastMetaKey: String? = null
+
     private val actionReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -167,15 +175,25 @@ internal class PlaybackMediaSessionBridge(
         PlaybackSessionRegistry.latestState = state
         val item = state.currentItem
         if (item == null) {
-            notificationManager.cancel(NOTIFICATION_ID)
-            mediaSession.isActive = false
+            if (lastMetaKey != null || mediaSession.isActive) {
+                notificationManager.cancel(NOTIFICATION_ID)
+                mediaSession.isActive = false
+            }
+            lastQueueKey = null
+            lastPbStateKey = null
+            lastPublishedPositionMs = -1L
+            lastMetaKey = null
             return
         }
 
         if (!mediaSession.isActive) mediaSession.isActive = true
 
         // Publicar cola para Android Auto (Up Next / En cola)
-        if (state.queueItems.isNotEmpty()) {
+        val queueKey = state.queueItems.take(50).fold(state.contextTitle.hashCode()) { acc, t ->
+            31 * acc + t.index * 17 + t.title.hashCode() + t.subtitle.hashCode() + (t.artworkUrl?.hashCode() ?: 0)
+        }
+        if (state.queueItems.isNotEmpty() && queueKey != lastQueueKey) {
+            lastQueueKey = queueKey
             val queue = state.queueItems.take(50).map { track ->
                 val desc = MediaDescription.Builder()
                     .setMediaId("${AppleMusicAutoService.QUEUE_PREFIX}${track.index}")
@@ -205,12 +223,24 @@ internal class PlaybackMediaSessionBridge(
             PlaybackState.ACTION_SKIP_TO_PREVIOUS or
             PlaybackState.ACTION_SEEK_TO
 
-        mediaSession.setPlaybackState(
-            PlaybackState.Builder()
-                .setActions(actions)
-                .setState(pbState, state.positionMs.coerceAtLeast(0L), if (state.isPlaying) 1f else 0f)
-                .build()
-        )
+        // El sistema extrapola la posición con la velocidad; solo republicar si cambia el estado o hubo un salto (seek/pista).
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val pos = state.positionMs.coerceAtLeast(0L)
+        val expectedPos = if (lastPublishedPositionMs >= 0L && state.isPlaying) {
+            lastPublishedPositionMs + (nowMs - lastPublishedAtMs)
+        } else lastPublishedPositionMs
+        val pbStateKey = "${pbState}_${item.id}_${state.durationMs}"
+        if (pbStateKey != lastPbStateKey || kotlin.math.abs(pos - expectedPos) > 1_500L) {
+            lastPbStateKey = pbStateKey
+            lastPublishedPositionMs = pos
+            lastPublishedAtMs = nowMs
+            mediaSession.setPlaybackState(
+                PlaybackState.Builder()
+                    .setActions(actions)
+                    .setState(pbState, pos, if (state.isPlaying) 1f else 0f)
+                    .build()
+            )
+        }
 
         val artUrl = item.artworkUrl?.takeIf { it.isNotBlank() }
         if (artUrl != lastArtworkUrl) {
@@ -233,6 +263,12 @@ internal class PlaybackMediaSessionBridge(
 
     private fun publishMetadataAndNotification(state: PlaybackUiState) {
         val item = state.currentItem ?: return
+        val metaKey = listOf(
+            item.id, item.title, item.subtitle, state.durationMs, state.contextTitle,
+            state.isAutoplayItem, state.isPlaying, System.identityHashCode(cachedArtwork)
+        ).joinToString("|")
+        if (metaKey == lastMetaKey) return
+        lastMetaKey = metaKey
         val metaBuilder = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, item.title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, item.subtitle)
@@ -341,15 +377,15 @@ internal class PlaybackMediaSessionBridge(
         val hiResUrl = toHighResArtworkUrl(url)
         val req = ImageRequest.Builder(context)
             .data(hiResUrl)
-            .size(1024)
+            .size(640)
             .allowHardware(false)
             .build()
         val drawable = (context.imageLoader.execute(req) as? SuccessResult)?.drawable ?: return null
         if (drawable is android.graphics.drawable.BitmapDrawable && drawable.bitmap != null) {
             return@runCatching drawable.bitmap.copy(Bitmap.Config.ARGB_8888, false)
         }
-        val width = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceIn(512, 1024) ?: 1024
-        val height = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceIn(512, 1024) ?: 1024
+        val width = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceIn(320, 640) ?: 640
+        val height = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceIn(320, 640) ?: 640
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         drawable.setBounds(0, 0, width, height)
