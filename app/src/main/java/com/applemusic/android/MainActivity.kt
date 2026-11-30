@@ -1070,8 +1070,8 @@ private fun MiniPlayerBar(
                     onDragCancel = { swipeDragPx = 0f },
                     onDragEnd = {
                         when {
-                            swipeDragPx < -72f -> onPrevious()
-                            swipeDragPx > 72f -> onNext()
+                            swipeDragPx < -72f -> onNext()
+                            swipeDragPx > 72f -> onPrevious()
                         }
                         swipeDragPx = 0f
                     }

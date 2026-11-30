@@ -25,18 +25,23 @@ import androidx.core.content.ContextCompat
 class PlaybackForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var lastStartId: Int = -1
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         instance = this
+        startRequested = false
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
+        startRequested = false
         val notification = latestNotification
         if (notification == null) {
-            stopSelf()
+            // Sin notificación disponible: detener de forma segura sin crashear.
+            runCatching { stopSelfResult(startId) }
             return START_NOT_STICKY
         }
         val ok = runCatching {
@@ -46,16 +51,22 @@ class PlaybackForegroundService : Service() {
                 startForeground(notificationId, notification)
             }
         }.onFailure { Log.w(TAG, "startForeground falló: ${it.message}") }.isSuccess
-        if (!ok || !shouldBeForeground) {
-            leaveForeground()
-        } else {
+        if (!ok) {
+            releaseWakeLock()
+            runCatching { stopSelfResult(startId) }
+        } else if (shouldBeForeground) {
             acquireWakeLock()
+        } else {
+            // Si pausó mientras arrancaba el servicio, ya cumplimos el contrato de startForeground;
+            // liberar WakeLock y dejar que el temporizador de gracia (EXIT_GRACE_MS) cierre suavemente.
+            releaseWakeLock()
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         releaseWakeLock()
+        startRequested = false
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -89,7 +100,9 @@ class PlaybackForegroundService : Service() {
                 stopForeground(false)
             }
         }
-        stopSelf()
+        runCatching {
+            if (lastStartId > 0) stopSelfResult(lastStartId) else stopSelf()
+        }
     }
 
     companion object {
@@ -100,6 +113,9 @@ class PlaybackForegroundService : Service() {
 
         @Volatile
         private var instance: PlaybackForegroundService? = null
+
+        @Volatile
+        private var startRequested: Boolean = false
 
         @Volatile
         private var latestNotification: Notification? = null
@@ -127,7 +143,9 @@ class PlaybackForegroundService : Service() {
                 running.acquireWakeLock()
                 return
             }
-            runCatching {
+            if (startRequested) return
+            startRequested = true
+            val started = runCatching {
                 ContextCompat.startForegroundService(
                     context.applicationContext,
                     Intent(context.applicationContext, PlaybackForegroundService::class.java)
@@ -135,7 +153,8 @@ class PlaybackForegroundService : Service() {
             }.onFailure {
                 // Android 12+ puede negar el inicio desde segundo plano; la notificación normal sigue mostrándose.
                 Log.w(TAG, "No se pudo iniciar el servicio en primer plano: ${it.message}")
-            }
+            }.isSuccess
+            if (!started) startRequested = false
         }
 
         /**

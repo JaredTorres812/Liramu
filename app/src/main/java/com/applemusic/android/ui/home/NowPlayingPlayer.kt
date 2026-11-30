@@ -736,12 +736,11 @@ fun ExpandedNowPlayingScreen(
         val twoPane = adaptive.useTwoPane
         val compactHeight = adaptive.isCompactHeight
         val mainControlHeight = if (compactHeight) 60.dp else 76.dp
-        // Portada inmersiva estilo Apple Music (de borde superior a título) únicamente para videos verticales
-        // (3:4); los videos cuadrados (1:1) y portadas fijas se muestran completos en la tarjeta elevada sin recortes.
+        // Portada inmersiva: videos verticales (3:4) desde el borde superior; portadas fijas y 1:1
+        // a ancho completo debajo de la cabecera para integrarse con el fondo sin tapar la foto del álbum.
         val isTallMotion = !motionCoverUrl.isNullOrBlank() && motionAspect < 0.92f
         val heroMode = immersiveCover && !twoPane && !adaptive.isTablet &&
-            centerMode == NowPlayingCenterMode.ARTWORK && !playback.isVideo &&
-            isTallMotion
+            centerMode == NowPlayingCenterMode.ARTWORK && !playback.isVideo
         var heroTopPx by remember { mutableFloatStateOf(0f) }
         var heroBottomPx by remember { mutableFloatStateOf(0f) }
         val dockHeight = if (compactHeight) 46.dp else 54.dp
@@ -909,8 +908,8 @@ fun ExpandedNowPlayingScreen(
                             onDragCancel = { artworkDragPx = 0f },
                             onDragEnd = {
                                 when {
-                                    artworkDragPx < -90f -> onPrevious()
-                                    artworkDragPx > 90f -> onNext()
+                                    artworkDragPx < -90f -> onNext()
+                                    artworkDragPx > 90f -> onPrevious()
                                 }
                                 artworkDragPx = 0f
                             }
@@ -1615,15 +1614,27 @@ fun ExpandedNowPlayingScreen(
                     ?: item.artworkUrl?.replace(Regex("/\\d+x\\d+([a-zA-Z]*)\\."), "/1200x1200$1.")
             }
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val maxAllowedHeight = if (heroBottomPx > 0f) {
-                    with(density) { heroBottomPx.toDp() } + 8.dp
+                val measuredTopDp = if (heroTopPx > 0f) with(density) { heroTopPx.toDp() } else 92.dp
+                val measuredBottomDp = if (heroBottomPx > 0f) with(density) { heroBottomPx.toDp() } else maxHeight * 0.56f
+                val heroTopOffset = if (isTallMotion) 0.dp else measuredTopDp.coerceAtLeast(76.dp)
+                val availableSlotHeight = (measuredBottomDp - heroTopOffset).coerceAtLeast(180.dp)
+                val heroHeight = if (isTallMotion) {
+                    val maxAllowedHeight = measuredBottomDp + 8.dp
+                    val naturalTallHeight = maxWidth / motionAspect.coerceIn(0.65f, 0.92f)
+                    minOf(maxAllowedHeight, naturalTallHeight)
                 } else {
-                    maxHeight * 0.56f
+                    // Portada fija (1:1): a ancho completo debajo de la cabecera y sin invadir título ni controles.
+                    minOf(maxWidth, availableSlotHeight + 10.dp)
                 }
-                val naturalTallHeight = maxWidth / motionAspect.coerceIn(0.65f, 0.92f)
-                val heroHeight = minOf(maxAllowedHeight, naturalTallHeight)
+                val verticalCenterExtra = if (!isTallMotion && availableSlotHeight > heroHeight) {
+                    (availableSlotHeight - heroHeight) / 2f
+                } else {
+                    0.dp
+                }
+
                 Box(
                     modifier = Modifier
+                        .padding(top = heroTopOffset + verticalCenterExtra)
                         .fillMaxWidth()
                         .height(heroHeight)
                         .graphicsLayer {
@@ -1632,24 +1643,37 @@ fun ExpandedNowPlayingScreen(
                         }
                         .drawWithContent {
                             drawContent()
-                            // Fundido suave solo en el tramo inferior para integrarse con el fondo justo antes del título.
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0f to Color.Black,
-                                    0.68f to Color.Black,
-                                    0.88f to Color.Black.copy(alpha = 0.28f),
-                                    1f to Color.Transparent
-                                ),
-                                blendMode = BlendMode.DstIn
-                            )
+                            if (isTallMotion) {
+                                // Fundido suave solo en el tramo inferior para integrarse con el fondo justo antes del título.
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to Color.Black,
+                                        0.68f to Color.Black,
+                                        0.88f to Color.Black.copy(alpha = 0.28f),
+                                        1f to Color.Transparent
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            } else {
+                                // Fundido sutil solo en los bordes superior e inferior para dejar la foto del álbum 100% libre.
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to Color.Transparent,
+                                        0.06f to Color.Black,
+                                        0.86f to Color.Black,
+                                        1f to Color.Transparent
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
                         }
                 ) {
                     if (heroCoverModel != null) {
                         AsyncImage(
                             model = heroCoverModel,
                             contentDescription = item.title,
-                            contentScale = ContentScale.Crop,
-                            alignment = Alignment.TopCenter,
+                            contentScale = if (isTallMotion) ContentScale.Crop else ContentScale.Fit,
+                            alignment = if (isTallMotion) Alignment.TopCenter else Alignment.Center,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -1657,23 +1681,25 @@ fun ExpandedNowPlayingScreen(
                         MotionArtworkVideo(
                             videoUrl = motionCoverUrl,
                             isActive = centerMode == NowPlayingCenterMode.ARTWORK && playback.isPlaying,
-                            fitInside = false,
+                            fitInside = !isTallMotion,
                             onVideoAspect = { motionAspect = it },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    // Velo superior muy sutil para mantener legibles los botones de cabecera sin cortar la portada.
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0f to Color.Black.copy(alpha = 0.38f),
-                                    0.14f to Color.Black.copy(alpha = 0.12f),
-                                    0.26f to Color.Transparent
+                    if (isTallMotion) {
+                        // Velo superior muy sutil solo cuando el video llega hasta detrás de los botones de cabecera.
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0f to Color.Black.copy(alpha = 0.38f),
+                                        0.14f to Color.Black.copy(alpha = 0.12f),
+                                        0.26f to Color.Transparent
+                                    )
                                 )
-                            )
-                    )
+                        )
+                    }
                 }
             }
         }

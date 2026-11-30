@@ -822,7 +822,7 @@ class AppleMusicPlayerManager(
         if (nativeFader.isFading) nativeFader.cancelAndRestore()
         lastPlayPauseToggleAtMs = SystemClock.elapsedRealtime()
         _state.update { it.copy(isPlaying = nextPlaying) }
-        mediaSessionBridge.update(_state.value)
+        runCatching { mediaSessionBridge.update(_state.value) }
         if (usingWebEngine) {
             val isStation = _state.value.currentItem?.let {
                 it.type.contains("station", ignoreCase = true) || it.id.startsWith("ra.")
@@ -899,11 +899,35 @@ class AppleMusicPlayerManager(
         }
         val ctrl = nativeController
         if (ctrl != null) {
-            if (ctrl.playbackState == PlaybackState.PLAYING) ctrl.pause() else ctrl.play()
+            // Agrupar toques muy rápidos de Pausa/Play para evitar bloqueos o cierres en el SDK nativo.
+            pendingNativePlayPauseRunnable?.let { mainHandler.removeCallbacks(it) }
+            val desiredPlay = nextPlaying
+            val task = Runnable {
+                pendingNativePlayPauseRunnable = null
+                runCatching {
+                    val c = nativeController ?: return@runCatching
+                    val isCurrentlyPlaying = c.playbackState == PlaybackState.PLAYING
+                    if (desiredPlay && !isCurrentlyPlaying) {
+                        c.play()
+                    } else if (!desiredPlay && isCurrentlyPlaying) {
+                        c.pause()
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "togglePlayPause native error: ${err.message}")
+                }
+            }
+            pendingNativePlayPauseRunnable = task
+            val nowMs = SystemClock.elapsedRealtime()
+            val delayMs = if (nowMs - lastNativePlayPauseExecMs < 180L) 140L else 0L
+            lastNativePlayPauseExecMs = nowMs
+            if (delayMs > 0L) mainHandler.postDelayed(task, delayMs) else task.run()
         } else {
             _state.update { it.copy(isPlaying = !it.isPlaying) }
         }
     }
+
+    private var pendingNativePlayPauseRunnable: Runnable? = null
+    private var lastNativePlayPauseExecMs: Long = 0L
 
     @Volatile
     private var sleepTimerFading: Boolean = false
