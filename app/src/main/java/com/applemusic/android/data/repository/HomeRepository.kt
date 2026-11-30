@@ -769,10 +769,11 @@ class HomeRepository(
                     return entry.value
                 }
             }
-            readDiskCache("detail_v3_$cacheKey", ttlMs)?.let { cachedJson ->
+            readDiskCache("detail_v4_$cacheKey", ttlMs)?.let { cachedJson ->
                 runCatching { AlbumDetail.parse(cachedJson) }.getOrNull()?.let { parsed ->
-                    detailCache[cacheKey] = CachedEntry(parsed, System.currentTimeMillis(), isLibrary = isLibrary)
-                    return parsed
+                    val complete = enrichPlaylistTracks(parsed, isPlaylist)
+                    detailCache[cacheKey] = CachedEntry(complete, System.currentTimeMillis(), isLibrary = isLibrary)
+                    return complete
                 }
             }
         }
@@ -808,10 +809,30 @@ class HomeRepository(
                 )
             }
         }
-        // Abrir playlists al instante con el primer bloque (hasta 100 pistas) en lugar de bloquear 4-5 rondas de red
-        writeDiskCache("detail_v3_$cacheKey", body)
+        // Recorrer todas las páginas `next` de pistas para que Canciones favoritas y playlists largas traigan TODO.
+        detail = enrichPlaylistTracks(detail, isPlaylist)
+        writeDiskCache("detail_v4_$cacheKey", body)
         detailCache[cacheKey] = CachedEntry(detail, System.currentTimeMillis(), isLibrary = isLibrary)
         return detail
+    }
+
+    /** Descarga todas las páginas restantes (`next`) de pistas en playlists / Canciones favoritas / álbumes largos. */
+    private suspend fun enrichPlaylistTracks(detail: AlbumDetail, isPlaylist: Boolean): AlbumDetail {
+        var nextUrl = detail.nextTracksUrl?.takeIf { it.isNotBlank() } ?: return detail
+        val allTracks = detail.tracks.toMutableList()
+        var pages = 0
+        while (pages < 30) {
+            val pageBody = runCatching {
+                ampApiService.getByUrlRaw(nextUrl.removePrefix("/")).string()
+            }.getOrNull() ?: break
+            val (pageTracks, followingNext) = AlbumDetail.parseTrackPage(pageBody, allTracks.size, isPlaylist)
+            if (pageTracks.isEmpty()) break
+            allTracks += pageTracks
+            val nextCandidate = followingNext?.takeIf { it.isNotBlank() && it != nextUrl } ?: break
+            nextUrl = nextCandidate
+            pages++
+        }
+        return detail.copy(tracks = allTracks, nextTracksUrl = null)
     }
 
     suspend fun loadAlbum(albumId: String): AlbumDetail? =

@@ -37,6 +37,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -705,9 +706,11 @@ fun ExpandedNowPlayingScreen(
         val twoPane = adaptive.useTwoPane
         val compactHeight = adaptive.isCompactHeight
         val mainControlHeight = if (compactHeight) 60.dp else 76.dp
-        // Portada inmersiva: de borde a borde dentro del espacio reservado entre la cabecera y el título,
-        // respetando su proporción natural para no recortar ni tapar los controles.
-        val heroMode = immersiveCover && !twoPane && !adaptive.isTablet && centerMode == NowPlayingCenterMode.ARTWORK && !playback.isVideo
+        // Portada inmersiva estilo Apple Music (de borde superior a título) cuando la canción tiene video
+        // animado; para portadas fijas (1:1) se muestra la tarjeta elevada completa sin recortes.
+        val heroMode = immersiveCover && !twoPane && !adaptive.isTablet &&
+            centerMode == NowPlayingCenterMode.ARTWORK && !playback.isVideo &&
+            !motionCoverUrl.isNullOrBlank()
         var heroTopPx by remember { mutableFloatStateOf(0f) }
         var heroBottomPx by remember { mutableFloatStateOf(0f) }
         val dockHeight = if (compactHeight) 46.dp else 54.dp
@@ -914,21 +917,37 @@ fun ExpandedNowPlayingScreen(
                             }
                     )
                 } else {
-                    // La portada animada puede ser vertical (3:4): la caja adopta su proporción real y el video
-                    // se muestra completo (sin recortar el nombre del álbum/artista ni salirse encima de la cabecera).
+                    // Portada fija (sin video animado) o modo clásico: tarjeta elevada que muestra la carátula
+                    // completa sin recortar bordes ni rostros, con escala orgánica al reproducir/pausar.
                     val hasMotion = !motionCoverUrl.isNullOrBlank()
                     val coverAspect by animateFloatAsState(
                         targetValue = if (hasMotion) motionAspect.coerceIn(0.6f, 1.78f) else 1f,
                         animationSpec = tween(durationMillis = 320),
                         label = "np_cover_aspect"
                     )
+                    val coverScale by animateFloatAsState(
+                        targetValue = if (playback.isPlaying) 1f else 0.90f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 300f),
+                        label = "np_cover_play_scale"
+                    )
+                    val coverElevation by animateDpAsState(
+                        targetValue = if (playback.isPlaying) 22.dp else 10.dp,
+                        animationSpec = tween(durationMillis = 280),
+                        label = "np_cover_elevation"
+                    )
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(28.dp),
                         color = tonalButtonBg,
-                        shadowElevation = 14.dp,
+                        shadowElevation = coverElevation,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier
+                            .padding(horizontal = 4.dp)
                             .aspectRatio(coverAspect)
-                            .graphicsLayer { translationX = artworkOffsetX }
+                            .graphicsLayer {
+                                translationX = artworkOffsetX
+                                scaleX = coverScale
+                                scaleY = coverScale
+                            }
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             AsyncImage(
