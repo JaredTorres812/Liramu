@@ -1644,7 +1644,21 @@ fun SocialProfileDialog(
     }
 }
 
-/** Apple Music Replay anual y mensual (`/v1/me/music-summaries`) rediseñado 100% con Material 3 Expressive. */
+private val ReplayBg = Color(0xFF09080E)
+private val ReplayCard = Color(0xFF151320)
+private val ReplayCardElevated = Color(0xFF1C192A)
+private val ReplayGlass = Color(0xDD171522)
+private val ReplayBorder = Color(0x1FFFFFFF)
+private val ReplayBorderSubtle = Color(0x14FFFFFF)
+private val ReplayAccent = Color(0xFFFA243C)
+private val ReplayAccentSoft = Color(0xFFFF5E78)
+private val ReplayGold = Color(0xFFF4C553)
+private val ReplaySilver = Color(0xFFD4D8E4)
+private val ReplayBronze = Color(0xFFD88B5E)
+private val ReplayTextPrimary = Color(0xFFF8F7FC)
+private val ReplayTextSecondary = Color(0xFFA9A5BC)
+
+/** Apple Music Replay anual y mensual (`/v1/me/music-summaries`) con diseño editorial oscuro. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ReplayDetailDialog(
@@ -1665,18 +1679,68 @@ fun ReplayDetailDialog(
         loading = false
     }
 
-    val cs = MaterialTheme.colorScheme
-
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = cs.background,
-            contentColor = cs.onBackground
+            color = ReplayBg,
+            contentColor = ReplayTextPrimary
         ) {
-            Box(Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ReplayBg)
+            ) {
+                // Aura ambiental superior con la portada #1 + brillo carmesí editorial
+                val auraArtwork = summary?.topArtists?.firstOrNull()?.item?.artworkUrl
+                    ?: summary?.topAlbums?.firstOrNull()?.item?.artworkUrl
+                if (!auraArtwork.isNullOrBlank()) {
+                    AsyncImage(
+                        model = auraArtwork,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alpha = 0.22f,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp)
+                            .align(Alignment.TopCenter)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(460.dp)
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0x55FA243C),
+                                    Color(0x336D1A52),
+                                    Color.Transparent
+                                ),
+                                center = Offset(620f, 120f),
+                                radius = 780f
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(440.dp)
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0x6609080E),
+                                    Color(0xCC09080E),
+                                    ReplayBg
+                                )
+                            )
+                        )
+                )
+
                 val current = summary
                 when {
                     loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1684,71 +1748,94 @@ fun ReplayDetailDialog(
                     }
                     current == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Surface(
-                            shape = RoundedCornerShape(32.dp),
-                            color = cs.surfaceContainerHigh,
+                            shape = RoundedCornerShape(30.dp),
+                            color = ReplayCardElevated,
+                            border = BorderStroke(1.dp, ReplayBorder),
                             modifier = Modifier.padding(24.dp)
                         ) {
                             Column(
                                 modifier = Modifier.padding(28.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 Text(
                                     text = if (strings.isEnglish) "Replay unavailable for this period" else "Replay no disponible para este período",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = cs.onSurface,
+                                    color = ReplayTextPrimary,
                                     textAlign = TextAlign.Center
                                 )
-                                FilledTonalButton(
+                                Button(
                                     onClick = {
                                         selectedMonth = null
                                         selectedYear = null
                                     },
-                                    shapes = ButtonDefaults.shapes()
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ReplayAccent,
+                                        contentColor = Color.White
+                                    )
                                 ) {
-                                    Text(if (strings.isEnglish) "Back to current year" else "Volver al año actual")
+                                    Text(
+                                        text = if (strings.isEnglish) "Back to current year" else "Volver al año actual",
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }
                     }
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = 84.dp, bottom = 56.dp),
-                        verticalArrangement = Arrangement.spacedBy(20.dp)
+                        contentPadding = PaddingValues(top = 92.dp, bottom = 64.dp),
+                        verticalArrangement = Arrangement.spacedBy(22.dp)
                     ) {
-                        // Selector de año (Segmented Button M3 Expressive)
+                        // Selector de año elegante en píldoras oscuras
                         if (current.availableYears.isNotEmpty()) {
                             item(key = "replay_years") {
-                                SingleChoiceSegmentedButtonRow(
+                                Surface(
+                                    shape = CircleShape,
+                                    color = ReplayGlass,
+                                    border = BorderStroke(1.dp, ReplayBorderSubtle),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp)
                                 ) {
-                                    val yrs = current.availableYears.take(5)
-                                    yrs.forEachIndexed { idx, yr ->
-                                        SegmentedButton(
-                                            selected = yr == current.selectedYear && current.selectedMonth == null,
-                                            onClick = {
-                                                selectedMonth = null
-                                                selectedYear = yr
-                                            },
-                                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = yrs.size),
-                                            colors = SegmentedButtonDefaults.colors(
-                                                activeContainerColor = cs.primaryContainer,
-                                                activeContentColor = cs.onPrimaryContainer,
-                                                inactiveContainerColor = cs.surfaceContainer,
-                                                inactiveContentColor = cs.onSurfaceVariant
-                                            )
-                                        ) {
-                                            Text(yr.toString(), fontWeight = FontWeight.ExtraBold)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        val yrs = current.availableYears.take(5)
+                                        yrs.forEach { yr ->
+                                            val isSelected = yr == current.selectedYear && current.selectedMonth == null
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (isSelected) Color.White else Color.Transparent,
+                                                contentColor = if (isSelected) ReplayBg else ReplayTextSecondary,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(CircleShape)
+                                                    .clickable {
+                                                        selectedMonth = null
+                                                        selectedYear = yr
+                                                    }
+                                            ) {
+                                                Text(
+                                                    text = yr.toString(),
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = if (isSelected) FontWeight.Black else FontWeight.SemiBold,
+                                                    textAlign = TextAlign.Center,
+                                                    modifier = Modifier.padding(vertical = 10.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
-                        // Píldoras horizontales de meses (M3 Expressive FilterChips)
+                        // Píldoras horizontales de meses con estilo vidrio oscuro
                         if (current.availableMonths.isNotEmpty()) {
                             item(key = "replay_months") {
                                 Row(
@@ -1758,53 +1845,52 @@ fun ReplayDetailDialog(
                                         .padding(horizontal = 16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    FilterChip(
+                                    ReplayPeriodChip(
+                                        text = if (strings.isEnglish) "Full Year" else "Año completo",
                                         selected = current.selectedMonth == null,
                                         onClick = {
                                             selectedMonth = null
                                             selectedYear = current.selectedYear
-                                        },
-                                        label = {
-                                            Text(
-                                                text = if (strings.isEnglish) "Full Year" else "Año completo",
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        },
-                                        shape = CircleShape
+                                        }
                                     )
                                     current.availableMonths.forEach { m ->
-                                        FilterChip(
+                                        ReplayPeriodChip(
+                                            text = m.label,
                                             selected = current.selectedMonth == m.month,
                                             onClick = {
                                                 selectedYear = m.year
                                                 selectedMonth = m
-                                            },
-                                            label = { Text(m.label, fontWeight = FontWeight.SemiBold) },
-                                            shape = CircleShape
+                                            }
                                         )
                                     }
                                 }
                             }
                         }
 
-                        // Hero Bento Expressive con tiempo escuchado y cuadrícula de métricas
+                        // Hero editorial de tiempo escuchado y métricas
                         item(key = "replay_hero") { ReplayHero(current, strings) }
 
-                        // Tarjeta tonal de Playlist Replay con botón Play Expressive
+                        // Tarjeta editorial de Playlist Replay
                         current.playlist?.let { pl ->
                             item(key = "replay_playlist") {
                                 Surface(
-                                    shape = RoundedCornerShape(32.dp),
-                                    color = cs.secondaryContainer,
-                                    contentColor = cs.onSecondaryContainer,
+                                    shape = RoundedCornerShape(28.dp),
+                                    color = ReplayCardElevated,
+                                    border = BorderStroke(1.dp, ReplayBorder),
                                     modifier = Modifier
                                         .padding(horizontal = 16.dp)
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(32.dp))
+                                        .clip(RoundedCornerShape(28.dp))
                                         .clickable { onNavigateItem(pl) }
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(16.dp),
+                                        modifier = Modifier
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    listOf(Color(0x29FA243C), Color.Transparent)
+                                                )
+                                            )
+                                            .padding(14.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
@@ -1813,37 +1899,42 @@ fun ReplayDetailDialog(
                                             contentDescription = pl.title,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
-                                                .size(68.dp)
-                                                .clip(RoundedCornerShape(20.dp))
+                                                .size(64.dp)
+                                                .clip(RoundedCornerShape(18.dp))
+                                                .background(ReplayCard)
                                         )
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(
+                                                text = if (strings.isEnglish) "YOUR REPLAY PLAYLIST" else "TU PLAYLIST REPLAY",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 1.sp,
+                                                color = ReplayAccentSoft
+                                            )
                                             Text(
                                                 text = pl.title,
                                                 style = MaterialTheme.typography.titleMedium,
                                                 fontWeight = FontWeight.ExtraBold,
+                                                color = ReplayTextPrimary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            Text(
-                                                text = if (strings.isEnglish) "Your Replay playlist" else "Tu playlist Replay",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = cs.onSecondaryContainer.copy(alpha = 0.78f)
-                                            )
                                         }
                                         Surface(
-                                            shape = RoundedCornerShape(18.dp),
-                                            color = cs.primary,
-                                            contentColor = cs.onPrimary,
+                                            shape = CircleShape,
+                                            color = ReplayAccent,
+                                            contentColor = Color.White,
+                                            shadowElevation = 6.dp,
                                             modifier = Modifier
-                                                .size(50.dp)
-                                                .clip(RoundedCornerShape(18.dp))
+                                                .size(48.dp)
+                                                .clip(CircleShape)
                                                 .clickable { onPlay(pl) }
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.PlayArrow,
                                                     contentDescription = strings.play,
-                                                    modifier = Modifier.size(28.dp)
+                                                    modifier = Modifier.size(26.dp)
                                                 )
                                             }
                                         }
@@ -1852,7 +1943,7 @@ fun ReplayDetailDialog(
                             }
                         }
 
-                        // Podio #1 Bento (Artista #1 + Álbum #1)
+                        // Podio #1 Editorial (Artista #1 + Álbum #1 con portada a sangre)
                         if (current.topArtists.isNotEmpty() || current.topAlbums.isNotEmpty()) {
                             item(key = "replay_podium") {
                                 Row(
@@ -1865,9 +1956,7 @@ fun ReplayDetailDialog(
                                         ReplaySpotlightCard(
                                             label = if (strings.isEnglish) "#1 ARTIST" else "ARTISTA #1",
                                             ranked = a1,
-                                            badgeBg = cs.primaryContainer,
-                                            badgeFg = cs.onPrimaryContainer,
-                                            cardColor = cs.surfaceContainerHigh,
+                                            accentColor = ReplayAccent,
                                             playsSuffix = if (strings.isEnglish) "plays" else "rep.",
                                             onClick = { onNavigateItem(a1.item) },
                                             modifier = Modifier.weight(1f)
@@ -1877,9 +1966,7 @@ fun ReplayDetailDialog(
                                         ReplaySpotlightCard(
                                             label = if (strings.isEnglish) "#1 ALBUM" else "ÁLBUM #1",
                                             ranked = al1,
-                                            badgeBg = cs.tertiaryContainer,
-                                            badgeFg = cs.onTertiaryContainer,
-                                            cardColor = cs.surfaceContainerHigh,
+                                            accentColor = ReplayGold,
                                             playsSuffix = if (strings.isEnglish) "plays" else "rep.",
                                             onClick = { onNavigateItem(al1.item) },
                                             modifier = Modifier.weight(1f)
@@ -1889,13 +1976,14 @@ fun ReplayDetailDialog(
                             }
                         }
 
-                        // Carruseles M3 Expressive: Top Artistas y Top Álbumes
+                        // Carruseles elegantes: Top Artistas (retratos circulares) y Top Álbumes
                         if (current.topArtists.isNotEmpty()) {
                             item(key = "replay_top_artists") {
                                 ReplayRankedCarousel(
                                     title = if (strings.isEnglish) "Top Artists" else "Top artistas",
                                     items = current.topArtists,
                                     playsSuffix = if (strings.isEnglish) "plays" else "rep.",
+                                    circularArtwork = true,
                                     onClick = onNavigateItem
                                 )
                             }
@@ -1906,35 +1994,43 @@ fun ReplayDetailDialog(
                                     title = if (strings.isEnglish) "Top Albums" else "Top álbumes",
                                     items = current.topAlbums,
                                     playsSuffix = if (strings.isEnglish) "plays" else "rep.",
+                                    circularArtwork = false,
                                     onClick = onNavigateItem
                                 )
                             }
                         }
 
-                        // Top Canciones: lista agrupada segmentada M3 Expressive con barras de proporción
+                        // Top Canciones: lista editorial con medallas oro/plata/bronce y barra degradada
                         if (current.topSongs.isNotEmpty()) {
                             item(key = "replay_top_songs") {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     ReplaySectionTitle(if (strings.isEnglish) "Top Songs" else "Top canciones")
                                     val songs = current.topSongs
                                     val maxPlays = (songs.firstOrNull()?.playCount ?: 1).coerceAtLeast(1)
                                     val playsUnit = if (strings.isEnglish) "plays" else "rep."
                                     Column(
                                         modifier = Modifier.padding(horizontal = 16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         songs.forEachIndexed { idx, entry ->
                                             val rowShape = when {
-                                                songs.size == 1 -> RoundedCornerShape(26.dp)
-                                                idx == 0 -> RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
-                                                idx == songs.lastIndex -> RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 26.dp, bottomEnd = 26.dp)
+                                                songs.size == 1 -> RoundedCornerShape(24.dp)
+                                                idx == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
+                                                idx == songs.lastIndex -> RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
                                                 else -> RoundedCornerShape(8.dp)
                                             }
                                             val isTop3 = idx < 3
                                             val ratio = (entry.playCount.toFloat() / maxPlays.toFloat()).coerceIn(0.08f, 1f)
+                                            val rankColor = when (idx) {
+                                                0 -> ReplayGold
+                                                1 -> ReplaySilver
+                                                2 -> ReplayBronze
+                                                else -> ReplayTextSecondary
+                                            }
                                             Surface(
                                                 shape = rowShape,
-                                                color = if (isTop3) cs.surfaceContainerHigh else cs.surfaceContainer,
+                                                color = if (isTop3) ReplayCardElevated else ReplayCard,
+                                                border = BorderStroke(1.dp, if (isTop3) ReplayBorder else ReplayBorderSubtle),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(rowShape)
@@ -1942,7 +2038,7 @@ fun ReplayDetailDialog(
                                             ) {
                                                 Column(
                                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                                 ) {
                                                     Row(
                                                         verticalAlignment = Alignment.CenterVertically,
@@ -1950,8 +2046,8 @@ fun ReplayDetailDialog(
                                                     ) {
                                                         Surface(
                                                             shape = if (isTop3) RoundedCornerShape(10.dp) else CircleShape,
-                                                            color = if (isTop3) cs.primaryContainer else cs.surfaceContainerHighest,
-                                                            contentColor = if (isTop3) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                                            color = if (isTop3) rankColor.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f),
+                                                            contentColor = rankColor,
                                                             modifier = Modifier.size(30.dp)
                                                         ) {
                                                             Box(contentAlignment = Alignment.Center) {
@@ -1968,37 +2064,60 @@ fun ReplayDetailDialog(
                                                             contentScale = ContentScale.Crop,
                                                             modifier = Modifier
                                                                 .size(48.dp)
-                                                                .clip(RoundedCornerShape(14.dp))
+                                                                .clip(RoundedCornerShape(12.dp))
+                                                                .background(ReplayBg)
                                                         )
-                                                        Column(Modifier.weight(1f)) {
+                                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                             Text(
                                                                 text = entry.item.title,
-                                                                color = cs.onSurface,
+                                                                color = ReplayTextPrimary,
                                                                 fontWeight = FontWeight.Bold,
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
                                                             Text(
                                                                 text = "${entry.item.subtitle} · ${entry.playCount} $playsUnit",
-                                                                color = cs.onSurfaceVariant,
+                                                                color = ReplayTextSecondary,
                                                                 style = MaterialTheme.typography.bodySmall,
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
                                                         }
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.PlayArrow,
-                                                            contentDescription = null,
-                                                            tint = cs.primary
-                                                        )
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = Color.White.copy(alpha = 0.08f),
+                                                            modifier = Modifier.size(34.dp)
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                                    contentDescription = null,
+                                                                    tint = if (isTop3) ReplayAccentSoft else ReplayTextPrimary,
+                                                                    modifier = Modifier.size(18.dp)
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                     if (isTop3) {
-                                                        LinearWavyProgressIndicator(
-                                                            progress = { ratio },
-                                                            modifier = Modifier.fillMaxWidth(),
-                                                            color = cs.primary,
-                                                            trackColor = cs.surfaceContainerHighest
-                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .height(4.dp)
+                                                                .clip(CircleShape)
+                                                                .background(Color.White.copy(alpha = 0.08f))
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth(ratio)
+                                                                    .fillMaxHeight()
+                                                                    .clip(CircleShape)
+                                                                    .background(
+                                                                        Brush.horizontalGradient(
+                                                                            listOf(ReplayAccent, ReplayAccentSoft)
+                                                                        )
+                                                                    )
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2008,36 +2127,47 @@ fun ReplayDetailDialog(
                             }
                         }
 
-                        // Géneros principales con indicadores ondulados M3 Expressive
+                        // Géneros principales con barras estilizadas
                         if (current.topGenres.isNotEmpty()) {
                             item(key = "replay_genres") {
                                 Surface(
-                                    shape = RoundedCornerShape(32.dp),
-                                    color = cs.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(28.dp),
+                                    color = ReplayCard,
+                                    border = BorderStroke(1.dp, ReplayBorder),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp)
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(20.dp),
-                                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                                        verticalArrangement = Arrangement.spacedBy(16.dp)
                                     ) {
                                         Text(
                                             text = if (strings.isEnglish) "Top Genres" else "Géneros principales",
                                             style = MaterialTheme.typography.titleLarge,
                                             fontWeight = FontWeight.ExtraBold,
-                                            color = cs.onSurface
+                                            color = ReplayTextPrimary
                                         )
-                                        val genreColors = listOf(cs.primary, cs.tertiary, cs.secondary)
+                                        val genreColors = listOf(
+                                            ReplayAccent,
+                                            Color(0xFF9B6BFF),
+                                            Color(0xFF38BDF8),
+                                            ReplayGold
+                                        )
                                         current.topGenres.forEachIndexed { gIdx, (genre, pct) ->
                                             val barColor = genreColors[gIdx % genreColors.size]
-                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                                 Row(
                                                     Modifier.fillMaxWidth(),
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Text(genre, color = cs.onSurface, fontWeight = FontWeight.Bold)
+                                                    Text(
+                                                        text = genre,
+                                                        color = ReplayTextPrimary,
+                                                        fontWeight = FontWeight.Bold,
+                                                        style = MaterialTheme.typography.bodyLarge
+                                                    )
                                                     Surface(
                                                         shape = CircleShape,
                                                         color = barColor.copy(alpha = 0.16f)
@@ -2051,12 +2181,25 @@ fun ReplayDetailDialog(
                                                         )
                                                     }
                                                 }
-                                                LinearWavyProgressIndicator(
-                                                    progress = { (pct / 100f).coerceIn(0.05f, 1f) },
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    color = barColor,
-                                                    trackColor = cs.surfaceContainerHighest
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color.White.copy(alpha = 0.08f))
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth((pct / 100f).coerceIn(0.06f, 1f))
+                                                            .fillMaxHeight()
+                                                            .clip(CircleShape)
+                                                            .background(
+                                                                Brush.horizontalGradient(
+                                                                    listOf(barColor, barColor.copy(alpha = 0.72f))
+                                                                )
+                                                            )
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -2066,7 +2209,7 @@ fun ReplayDetailDialog(
                     }
                 }
 
-                // Cabecera flotante en píldoras Material 3 Expressive
+                // Cabecera flotante translúcida de vidrio oscuro
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -2078,9 +2221,10 @@ fun ReplayDetailDialog(
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = cs.surfaceContainerHigh,
-                        contentColor = cs.onSurface,
-                        shadowElevation = 4.dp
+                        color = ReplayGlass,
+                        contentColor = ReplayTextPrimary,
+                        border = BorderStroke(1.dp, ReplayBorder),
+                        shadowElevation = 6.dp
                     ) {
                         IconButton(onClick = onDismiss) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.back)
@@ -2088,25 +2232,27 @@ fun ReplayDetailDialog(
                     }
                     Surface(
                         shape = CircleShape,
-                        color = cs.surfaceContainerHigh,
-                        contentColor = cs.onSurface,
-                        shadowElevation = 4.dp
+                        color = ReplayGlass,
+                        contentColor = ReplayTextPrimary,
+                        border = BorderStroke(1.dp, ReplayBorder),
+                        shadowElevation = 6.dp
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
                             Text(
                                 text = "Replay",
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Black
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = (-0.2).sp
                             )
                             summary?.let { s ->
                                 Surface(
                                     shape = CircleShape,
-                                    color = cs.primaryContainer,
-                                    contentColor = cs.onPrimaryContainer
+                                    color = ReplayAccent,
+                                    contentColor = Color.White
                                 ) {
                                     Text(
                                         text = s.periodLabel,
@@ -2125,12 +2271,37 @@ fun ReplayDetailDialog(
 }
 
 @Composable
+private fun ReplayPeriodChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = CircleShape,
+        color = if (selected) ReplayAccent else ReplayGlass,
+        contentColor = if (selected) Color.White else ReplayTextSecondary,
+        border = BorderStroke(1.dp, if (selected) ReplayAccentSoft.copy(alpha = 0.5f) else ReplayBorderSubtle),
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+        )
+    }
+}
+
+@Composable
 private fun ReplaySectionTitle(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.titleLarge,
         fontWeight = FontWeight.ExtraBold,
-        color = MaterialTheme.colorScheme.onBackground,
+        letterSpacing = (-0.3).sp,
+        color = ReplayTextPrimary,
         modifier = Modifier.padding(horizontal = 16.dp)
     )
 }
@@ -2140,80 +2311,104 @@ private fun ReplayHero(
     current: ReplaySummary,
     strings: com.applemusic.android.ui.theme.AppStrings
 ) {
-    val cs = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .padding(horizontal = 16.dp)
             .fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Tarjeta Hero principal en primaryContainer (Material 3 Expressive)
+        // Tarjeta Hero editorial con degradado carmesí/ciruela y borde sutil
         Surface(
-            shape = RoundedCornerShape(36.dp),
-            color = cs.primaryContainer,
-            contentColor = cs.onPrimaryContainer,
+            shape = RoundedCornerShape(32.dp),
+            color = Color.Transparent,
+            border = BorderStroke(1.dp, ReplayBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 26.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = cs.primary,
-                        contentColor = cs.onPrimary
-                    ) {
-                        Text(
-                            text = "REPLAY ${current.periodLabel.uppercase()}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 1.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                Color(0xFF331127),
+                                Color(0xFF1A1226),
+                                Color(0xFF12101B)
+                            )
+                        )
+                    )
+                    .drawBehind {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0x45FA243C), Color.Transparent),
+                                center = Offset(size.width * 0.88f, size.height * 0.14f),
+                                radius = size.width * 0.65f
+                            )
                         )
                     }
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 26.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = ReplayAccent.copy(alpha = 0.22f),
+                            border = BorderStroke(1.dp, ReplayAccentSoft.copy(alpha = 0.45f)),
+                            contentColor = Color.White
+                        ) {
+                            Text(
+                                text = "REPLAY ${current.periodLabel.uppercase()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 1.2.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                        Text(
+                            text = "${current.listenTimeMinutes} min",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ReplayTextSecondary
+                        )
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = "${current.listenHours}",
+                            fontSize = 82.sp,
+                            lineHeight = 82.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = (-3.5).sp,
+                            color = ReplayTextPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (strings.isEnglish) "hours" else "horas",
+                            fontSize = 23.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ReplayAccentSoft,
+                            modifier = Modifier.padding(bottom = 12.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "${current.listenTimeMinutes} min",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = cs.onPrimaryContainer.copy(alpha = 0.78f)
+                        text = if (strings.isEnglish) {
+                            "and ${current.remainingMinutes} minutes of music"
+                        } else {
+                            "y ${current.remainingMinutes} minutos de música"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color(0xFFD2CEE2)
                     )
                 }
-                Spacer(Modifier.height(14.dp))
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        text = "${current.listenHours}",
-                        fontSize = 84.sp,
-                        lineHeight = 84.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = (-3).sp,
-                        color = cs.onPrimaryContainer
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (strings.isEnglish) "hours" else "horas",
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = cs.onPrimaryContainer,
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    )
-                }
-                Text(
-                    text = if (strings.isEnglish) {
-                        "and ${current.remainingMinutes} minutes of music"
-                    } else {
-                        "y ${current.remainingMinutes} minutos de música"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = cs.onPrimaryContainer.copy(alpha = 0.84f)
-                )
             }
         }
 
-        // Fila Bento de 3 tarjetas expresivas (Artistas / Álbumes / Canciones)
+        // Fila Bento de 3 tarjetas de cristal oscuro (Artistas / Álbumes / Canciones)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2221,22 +2416,19 @@ private fun ReplayHero(
             ReplayStatPill(
                 value = "${current.uniqueArtistCount}",
                 label = strings.artists,
-                containerColor = cs.secondaryContainer,
-                contentColor = cs.onSecondaryContainer,
+                accentColor = ReplayAccent,
                 modifier = Modifier.weight(1f)
             )
             ReplayStatPill(
                 value = "${current.uniqueAlbumCount}",
                 label = strings.albums,
-                containerColor = cs.tertiaryContainer,
-                contentColor = cs.onTertiaryContainer,
+                accentColor = Color(0xFF9B6BFF),
                 modifier = Modifier.weight(1f)
             )
             ReplayStatPill(
                 value = "${current.uniqueSongCount}",
                 label = strings.songs,
-                containerColor = cs.surfaceContainerHighest,
-                contentColor = cs.onSurface,
+                accentColor = ReplayGold,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -2247,28 +2439,39 @@ private fun ReplayHero(
 private fun ReplayStatPill(
     value: String,
     label: String,
-    containerColor: Color,
-    contentColor: Color,
+    accentColor: Color,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = containerColor,
-        contentColor = contentColor,
+        shape = RoundedCornerShape(22.dp),
+        color = ReplayCard,
+        border = BorderStroke(1.dp, ReplayBorderSubtle),
         modifier = modifier
     ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(20.dp)
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(accentColor)
+            )
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = value,
                 fontSize = 26.sp,
                 lineHeight = 30.sp,
-                fontWeight = FontWeight.Black
+                fontWeight = FontWeight.Black,
+                color = ReplayTextPrimary
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = contentColor.copy(alpha = 0.82f),
+                fontWeight = FontWeight.Medium,
+                color = ReplayTextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -2280,56 +2483,84 @@ private fun ReplayStatPill(
 private fun ReplaySpotlightCard(
     label: String,
     ranked: ReplayRankedItem,
-    badgeBg: Color,
-    badgeFg: Color,
-    cardColor: Color,
+    accentColor: Color,
     playsSuffix: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cs = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(30.dp),
-        color = cardColor,
+        shape = RoundedCornerShape(28.dp),
+        color = ReplayCardElevated,
+        border = BorderStroke(1.dp, ReplayBorder),
         modifier = modifier
-            .clip(RoundedCornerShape(30.dp))
+            .aspectRatio(0.84f)
+            .clip(RoundedCornerShape(28.dp))
             .clickable(onClick = onClick)
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Surface(shape = CircleShape, color = badgeBg, contentColor = badgeFg) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Black,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-            }
+        Box(modifier = Modifier.fillMaxSize()) {
             AsyncImage(
                 model = ranked.item.artworkUrl,
                 contentDescription = ranked.item.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
+                    .fillMaxSize()
+                    .background(ReplayCard)
+            )
+            // Degradado oscuro inferior para legibilidad editorial
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color(0x4009080E),
+                                0.42f to Color.Transparent,
+                                0.72f to Color(0xBF09080E),
+                                1.0f to Color(0xF509080E)
+                            )
+                        )
+                    )
+            )
+            // Insignia flotante #1
+            Surface(
+                shape = CircleShape,
+                color = Color(0xCC110F1A),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(12.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.8.sp,
+                    color = accentColor,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+            // Título y reproducciones sobre el scrim inferior
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(cs.surfaceContainerHighest)
-            )
-            Text(
-                text = ranked.item.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.ExtraBold,
-                color = cs.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "${ranked.playCount} $playsSuffix",
-                style = MaterialTheme.typography.bodySmall,
-                color = cs.onSurfaceVariant
-            )
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = ranked.item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${ranked.playCount} $playsSuffix",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.78f)
+                )
+            }
         }
     }
 }
@@ -2339,24 +2570,34 @@ private fun ReplayRankedCarousel(
     title: String,
     items: List<ReplayRankedItem>,
     playsSuffix: String,
+    circularArtwork: Boolean,
     onClick: (HomeItem) -> Unit
 ) {
-    val cs = MaterialTheme.colorScheme
     val distinctItems = remember(items) { items.distinctBy { "${it.item.type}_${it.item.id}" } }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ReplaySectionTitle(title)
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             itemsIndexed(distinctItems, key = { _, entry -> "${entry.item.type}_${entry.item.id}" }) { idx, ranked ->
+                val rankColor = when (idx) {
+                    0 -> ReplayGold
+                    1 -> ReplaySilver
+                    2 -> ReplayBronze
+                    else -> ReplayTextPrimary
+                }
                 Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = cs.surfaceContainerHigh,
+                    shape = RoundedCornerShape(24.dp),
+                    color = ReplayCard,
+                    border = BorderStroke(1.dp, if (idx < 3) ReplayBorder else ReplayBorderSubtle),
                     modifier = Modifier
-                        .width(156.dp)
-                        .clip(RoundedCornerShape(28.dp))
+                        .width(152.dp)
+                        .clip(RoundedCornerShape(24.dp))
                         .clickable { onClick(ranked.item) }
                 ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Box {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalAlignment = if (circularArtwork) Alignment.CenterHorizontally else Alignment.Start
+                    ) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
                             AsyncImage(
                                 model = ranked.item.artworkUrl,
                                 contentDescription = ranked.item.title,
@@ -2364,37 +2605,43 @@ private fun ReplayRankedCarousel(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(cs.surfaceContainerHighest)
+                                    .clip(if (circularArtwork) CircleShape else RoundedCornerShape(16.dp))
+                                    .background(ReplayCardElevated)
                             )
                             Surface(
                                 shape = CircleShape,
-                                color = if (idx < 3) cs.primaryContainer else cs.surfaceContainerHighest,
-                                contentColor = if (idx < 3) cs.onPrimaryContainer else cs.onSurface,
+                                color = Color(0xD9100E18),
+                                border = BorderStroke(1.dp, if (idx < 3) rankColor.copy(alpha = 0.65f) else ReplayBorder),
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
-                                    .padding(6.dp)
+                                    .padding(4.dp)
                             ) {
                                 Text(
                                     text = "#${idx + 1}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Black,
+                                    color = rankColor,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         Text(
                             text = ranked.item.title,
-                            color = cs.onSurface,
+                            color = ReplayTextPrimary,
                             fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = if (circularArtwork) TextAlign.Center else TextAlign.Start,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
                         )
                         Text(
                             text = "${ranked.playCount} $playsSuffix",
-                            color = cs.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall
+                            color = ReplayTextSecondary,
+                            style = MaterialTheme.typography.labelSmall,
+                            textAlign = if (circularArtwork) TextAlign.Center else TextAlign.Start,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }

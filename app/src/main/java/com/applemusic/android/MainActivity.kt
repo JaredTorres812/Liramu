@@ -265,6 +265,7 @@ private fun AppleMusicApp(
     val settingsState by homeViewModel.settingsState.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableStateOf(AppTab.HOME) }
     var showWebLogin by remember { mutableStateOf(false) }
+    var welcomeDismissed by remember { mutableStateOf(false) }
     var showAccountSheet by remember { mutableStateOf(false) }
     var showNowPlaying by remember { mutableStateOf(false) }
     var showFullscreenVideo by remember { mutableStateOf(false) }
@@ -631,22 +632,32 @@ private fun AppleMusicApp(
                     }
                 }
             }
-            // Reproductor expandido en la misma ventana (no se cierra ni reabre al entrar/salir de pantalla completa de video).
+            // Reproductor expandido en la misma ventana con transición limpia (fade + escala sutil) sin arrastre de TextureView.
             androidx.compose.animation.AnimatedVisibility(
                 visible = showNowPlaying && playback.currentItem != null,
-                enter = slideInVertically(
+                enter = fadeIn(
                     animationSpec = androidx.compose.animation.core.tween(
-                        durationMillis = 320,
+                        durationMillis = 190,
                         easing = androidx.compose.animation.core.FastOutSlowInEasing
-                    ),
-                    initialOffsetY = { it }
+                    )
+                ) + androidx.compose.animation.scaleIn(
+                    initialScale = 0.96f,
+                    animationSpec = androidx.compose.animation.core.tween(
+                        durationMillis = 200,
+                        easing = androidx.compose.animation.core.FastOutSlowInEasing
+                    )
                 ),
-                exit = slideOutVertically(
+                exit = fadeOut(
                     animationSpec = androidx.compose.animation.core.tween(
-                        durationMillis = 280,
+                        durationMillis = 150,
                         easing = androidx.compose.animation.core.FastOutSlowInEasing
-                    ),
-                    targetOffsetY = { it }
+                    )
+                ) + androidx.compose.animation.scaleOut(
+                    targetScale = 0.97f,
+                    animationSpec = androidx.compose.animation.core.tween(
+                        durationMillis = 150,
+                        easing = androidx.compose.animation.core.FastOutSlowInEasing
+                    )
                 ),
                 modifier = Modifier
                     .fillMaxSize()
@@ -823,6 +834,22 @@ private fun AppleMusicApp(
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(25f)
+                )
+            }
+
+            // Pantalla de bienvenida inicial cuando la app es nueva / no tiene sesión activa.
+            val hasAnySession = uiState.credentials.hasWebSession || uiState.credentials.hasUserToken
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !hasAnySession && !welcomeDismissed,
+                enter = fadeIn(),
+                exit = fadeOut(androidx.compose.animation.core.tween(260)),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(40f)
+            ) {
+                com.applemusic.android.ui.auth.WelcomeOnboardingScreen(
+                    onSignInClick = { showWebLogin = true },
+                    onContinueWithoutAccount = { welcomeDismissed = true }
                 )
             }
         }
