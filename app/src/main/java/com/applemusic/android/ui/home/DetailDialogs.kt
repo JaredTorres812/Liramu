@@ -872,43 +872,59 @@ fun ArtistDetailDialog(
                     }
                 }
 
-                AnimatedVisibility(
-                    visible = showTitlePill,
-                    enter = fadeIn() + expandHorizontally(),
-                    exit = fadeOut() + shrinkHorizontally(),
-                    modifier = Modifier.weight(1f, fill = false)
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = artistPillBg,
-                        contentColor = onArtistBg,
-                        shadowElevation = 6.dp
-                    ) {
-                        val pillLogoUrl = current?.nameLogoUrl
-                        if (!pillLogoUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = pillLogoUrl,
-                                contentDescription = current.name,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .padding(horizontal = 16.dp, vertical = 9.dp)
-                                    .height(22.dp)
-                                    .widthIn(min = 48.dp, max = 164.dp)
-                            )
-                        } else {
-                            Text(
-                                text = current?.name ?: seed.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp)
-                            )
+                    val pillProgress by androidx.compose.animation.core.animateFloatAsState(
+                        targetValue = if (showTitlePill) 1f else 0f,
+                        animationSpec = tween(durationMillis = 200),
+                        label = "artist_pill_progress"
+                    )
+                    if (pillProgress > 0.01f) {
+                        Surface(
+                            shape = CircleShape,
+                            color = artistPillBg,
+                            contentColor = onArtistBg,
+                            border = BorderStroke(1.dp, onArtistBg.copy(alpha = 0.12f)),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier
+                                .height(44.dp)
+                                .graphicsLayer {
+                                    alpha = pillProgress
+                                    val s = 0.94f + 0.06f * pillProgress
+                                    scaleX = s
+                                    scaleY = s
+                                    translationY = (1f - pillProgress) * 10f
+                                }
+                        ) {
+                            val pillLogoUrl = current?.nameLogoUrl
+                            Box(
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            ) {
+                                if (!pillLogoUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = pillLogoUrl,
+                                        contentDescription = current.name,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .height(22.dp)
+                                            .widthIn(min = 48.dp, max = 164.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = current?.name ?: seed.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-
-                Spacer(modifier = Modifier.weight(1f))
 
                 if (current != null) {
                     Surface(

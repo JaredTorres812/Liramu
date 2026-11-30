@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -462,34 +463,50 @@ fun AlbumDetailDialog(
                             }
                         }
 
-                        AnimatedVisibility(
-                            visible = showTitlePill,
-                            enter = fadeIn(),
-                            exit = fadeOut(),
-                            modifier = Modifier.weight(1f, fill = false)
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = headerPillBg,
-                                contentColor = onPagePrimary,
-                                shadowElevation = 6.dp
-                            ) {
-                                Text(
-                                    text = current?.title?.ifBlank { seed.title } ?: seed.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
+                            val pillProgress by androidx.compose.animation.core.animateFloatAsState(
+                                targetValue = if (showTitlePill) 1f else 0f,
+                                animationSpec = androidx.compose.animation.core.tween(durationMillis = 200),
+                                label = "album_pill_progress"
+                            )
+                            if (pillProgress > 0.01f) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = headerPillBg,
+                                    contentColor = onPagePrimary,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, onPagePrimary.copy(alpha = 0.12f)),
+                                    shadowElevation = 4.dp,
                                     modifier = Modifier
-                                        .padding(horizontal = 18.dp, vertical = 11.dp)
-                                        .basicMarquee(
-                                            iterations = Int.MAX_VALUE,
-                                            initialDelayMillis = 1200
+                                        .height(44.dp)
+                                        .graphicsLayer {
+                                            alpha = pillProgress
+                                            val s = 0.94f + 0.06f * pillProgress
+                                            scaleX = s
+                                            scaleY = s
+                                            translationY = (1f - pillProgress) * 10f
+                                        }
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.CenterStart,
+                                        modifier = Modifier.padding(horizontal = 16.dp)
+                                    ) {
+                                        Text(
+                                            text = current?.title?.ifBlank { seed.title } ?: seed.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            modifier = Modifier.basicMarquee(
+                                                iterations = Int.MAX_VALUE,
+                                                initialDelayMillis = 1200
+                                            )
                                         )
-                                )
+                                    }
+                                }
                             }
                         }
-
-                        Spacer(modifier = Modifier.weight(1f))
 
                         if (current != null) {
                             Surface(
