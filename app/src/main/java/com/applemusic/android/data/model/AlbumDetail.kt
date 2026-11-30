@@ -33,6 +33,7 @@ data class AlbumDetail(
     val nextTracksUrl: String? = null,
     val catalogId: String? = null,
     val primaryArtistId: String? = null,
+    val artists: List<HomeItem> = emptyList(),
     val curatorItem: HomeItem? = null,
     val relatedSections: List<HomeSection> = emptyList(),
     val motionSquareUrl: String? = null,
@@ -102,9 +103,25 @@ data class AlbumDetail(
                 ?: attrs.str("artistNames")
                 ?: ""
 
-            val artistRef = rels?.get("artists").obj?.get("data").arr?.firstOrNull().obj
-            val catArtistRef = catalogObj?.get("relationships")?.obj?.get("artists")?.obj?.get("data").arr?.firstOrNull().obj
-            val primaryArtistId = (catArtistRef ?: artistRef)?.str("id")?.takeIf { !it.startsWith("r.") }
+            val relArtistsArr = rels?.get("artists").obj?.get("data").arr
+            val catArtistsArr = catalogObj?.get("relationships")?.obj?.get("artists")?.obj?.get("data").arr
+            val rawArtistsArr = (catArtistsArr?.takeIf { it.isNotEmpty() } ?: relArtistsArr).orEmpty()
+            val parsedArtists = rawArtistsArr.mapNotNull { el ->
+                val obj = el.obj ?: return@mapNotNull null
+                val aId = obj.str("id")?.takeIf { it.isNotBlank() && !it.startsWith("r.") } ?: return@mapNotNull null
+                val aAttrs = obj["attributes"].obj
+                val aName = aAttrs?.str("name")?.takeIf { it.isNotBlank() } ?: creator
+                val aArt = aAttrs?.get("artwork").obj?.str("url")
+                    ?.replace("{w}", "300")?.replace("{h}", "300")?.replace("{c}", "cc")?.replace("{f}", "jpg")
+                HomeItem(
+                    id = aId,
+                    type = "artists",
+                    title = aName,
+                    subtitle = "",
+                    artworkUrl = aArt
+                )
+            }.distinctBy { it.id }
+            val primaryArtistId = parsedArtists.firstOrNull()?.id
 
             val curatorObj = (rels?.get("curator") ?: catalogObj?.get("relationships")?.obj?.get("curator"))
                 ?.obj?.get("data").arr?.firstOrNull().obj
@@ -136,6 +153,7 @@ data class AlbumDetail(
                 nextTracksUrl = nextTracksUrl,
                 catalogId = catalogObj?.str("id") ?: attrs["playParams"].obj?.str("catalogId"),
                 primaryArtistId = primaryArtistId,
+                artists = parsedArtists,
                 curatorItem = curatorItem,
                 relatedSections = related,
                 motionSquareUrl = motionSquareUrl,

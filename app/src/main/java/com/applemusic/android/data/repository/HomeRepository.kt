@@ -805,6 +805,7 @@ class HomeRepository(
                 detail = detail.copy(
                     relatedSections = AlbumDetail.parseRelatedViews(catBody, detail.artistName),
                     primaryArtistId = detail.primaryArtistId ?: catDetail?.primaryArtistId,
+                    artists = detail.artists.ifEmpty { catDetail?.artists.orEmpty() },
                     curatorItem = detail.curatorItem ?: catDetail?.curatorItem
                 )
             }

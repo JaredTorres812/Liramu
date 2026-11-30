@@ -569,14 +569,18 @@ fun ExpandedNowPlayingScreen(
     // Asumir 3:4 por defecto (priorizamos motionDetailTall) para entrar directo a inmersivo sin parpadeo en cuadro;
     // si el video resulta ser 1:1, onVideoAspect lo corrige a 1f y lo acomoda en la tarjeta elevada sin recorte.
     var motionAspect by remember(item.id, item.catalogId, item.title) { mutableFloatStateOf(0.75f) }
-    LaunchedEffect(item.id, item.catalogId, item.title, item.subtitle, item.motionArtworkUrl, playback.isVideo) {
+    LaunchedEffect(item.id, item.catalogId, item.title, item.subtitle, item.motionArtworkUrl, playback.isVideo, playback.isBuffering) {
         if (playback.isVideo) {
             motionCoverUrl = null
             motionCheckDone = true
         } else if (motionCoverUrl.isNullOrBlank()) {
             val fetched = loadMotionArtwork(item)
-            if (!fetched.isNullOrBlank()) motionCoverUrl = fetched
-            motionCheckDone = true
+            if (!fetched.isNullOrBlank()) {
+                motionCoverUrl = fetched
+                motionCheckDone = true
+            } else if (!playback.isBuffering || (item.title.isNotBlank() && item.subtitle.isNotBlank())) {
+                motionCheckDone = true
+            }
         } else {
             motionCheckDone = true
         }
@@ -865,6 +869,11 @@ fun ExpandedNowPlayingScreen(
             Box(
                 modifier = artworkModifier
                     .padding(vertical = 12.dp)
+                    .onGloballyPositioned { coords ->
+                        val b = coords.boundsInRoot()
+                        heroTopPx = (b.top - playerRootTopPx).coerceAtLeast(0f)
+                        heroBottomPx = (b.bottom - playerRootTopPx).coerceAtLeast(0f)
+                    }
                     .pointerInput(item.id) {
                         detectHorizontalDragGestures(
                             onDragStart = { artworkDragPx = 0f },
@@ -916,18 +925,9 @@ fun ExpandedNowPlayingScreen(
                         }
                     }
                 } else if (heroMode) {
-                    // La portada se dibuja de borde a borde detrás (ver "hero" más abajo); aquí se mide
-                    // el espacio exacto entre la cabecera y el título para que nunca tape ninguno de los dos.
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .onGloballyPositioned { coords ->
-                                val b = coords.boundsInRoot()
-                                heroTopPx = (b.top - playerRootTopPx).coerceAtLeast(0f)
-                                heroBottomPx = (b.bottom - playerRootTopPx).coerceAtLeast(0f)
-                            }
-                    )
-                } else {
+                    // La portada se dibuja de borde a borde detrás (ver "hero" más abajo); aquí solo se reserva el espacio.
+                    Spacer(modifier = Modifier.fillMaxSize())
+                } else if (!immersiveCover || motionCheckDone) {
                     // Portada fija (sin video animado) o modo clásico: tarjeta elevada que muestra la carátula
                     // completa sin recortar bordes ni rostros, con escala orgánica al reproducir/pausar.
                     val hasMotion = !motionCoverUrl.isNullOrBlank()
@@ -946,11 +946,6 @@ fun ExpandedNowPlayingScreen(
                         animationSpec = tween(durationMillis = 280),
                         label = "np_cover_elevation"
                     )
-                    val cardAlpha by animateFloatAsState(
-                        targetValue = if (!immersiveCover || motionCheckDone) 1f else 0f,
-                        animationSpec = tween(durationMillis = 220),
-                        label = "np_cover_card_alpha"
-                    )
                     Surface(
                         shape = RoundedCornerShape(28.dp),
                         color = tonalButtonBg,
@@ -960,7 +955,6 @@ fun ExpandedNowPlayingScreen(
                             .padding(horizontal = 4.dp)
                             .aspectRatio(coverAspect)
                             .graphicsLayer {
-                                alpha = cardAlpha
                                 translationX = artworkOffsetX
                                 scaleX = coverScale
                                 scaleY = coverScale
@@ -984,6 +978,9 @@ fun ExpandedNowPlayingScreen(
                             }
                         }
                     }
+                } else {
+                    // Esperando confirmación de portada animada en modo inmersivo para evitar parpadeo en cuadro.
+                    Spacer(modifier = Modifier.fillMaxSize())
                 }
             }
         }

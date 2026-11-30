@@ -849,14 +849,27 @@ fun ArtistDetailDialog(
                         contentColor = onArtistBg,
                         shadowElevation = 6.dp
                     ) {
-                        Text(
-                            text = current?.name ?: seed.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp)
-                        )
+                        val pillLogoUrl = current?.nameLogoUrl
+                        if (!pillLogoUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = pillLogoUrl,
+                                contentDescription = current.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .padding(horizontal = 16.dp, vertical = 9.dp)
+                                    .height(22.dp)
+                                    .widthIn(min = 48.dp, max = 164.dp)
+                            )
+                        } else {
+                            Text(
+                                text = current?.name ?: seed.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp)
+                            )
+                        }
                     }
                 }
             }

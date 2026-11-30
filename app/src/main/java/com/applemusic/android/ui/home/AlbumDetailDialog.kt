@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,6 +19,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
@@ -48,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -571,6 +576,7 @@ fun AlbumDetailDialog(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CollectionContent(
     album: AlbumDetail,
@@ -605,12 +611,34 @@ private fun CollectionContent(
     modifier: Modifier = Modifier
 ) {
     var noteExpanded by remember(album.id) { mutableStateOf(false) }
+    var showArtistPicker by remember(album.id) { mutableStateOf(false) }
     val actionCtrl = LocalMediaActionController.current
-    var artistAvatarUrl by remember(album.id, album.primaryArtistId) { mutableStateOf<String?>(null) }
-    LaunchedEffect(album.id, album.primaryArtistId) {
-        val aid = album.primaryArtistId?.takeIf { !album.isPlaylist && it.isNotBlank() }
-        if (aid != null) {
-            artistAvatarUrl = actionCtrl?.loadArtistArtwork?.invoke(aid)
+    val albumArtists = remember(album.id, album.artists, album.primaryArtistId, album.artistName) {
+        when {
+            album.isPlaylist -> emptyList()
+            album.artists.isNotEmpty() -> album.artists
+            !album.primaryArtistId.isNullOrBlank() -> listOf(
+                HomeItem(id = album.primaryArtistId, type = "artists", title = album.artistName, subtitle = "", artworkUrl = null)
+            )
+            else -> emptyList()
+        }
+    }
+    var artistAvatars by remember(album.id, albumArtists) {
+        mutableStateOf(
+            albumArtists.mapNotNull { a -> a.artworkUrl?.takeIf { it.isNotBlank() }?.let { a.id to it } }.toMap()
+        )
+    }
+    LaunchedEffect(album.id, albumArtists) {
+        if (albumArtists.isEmpty()) return@LaunchedEffect
+        val loaded = artistAvatars.toMutableMap()
+        for (a in albumArtists.take(4)) {
+            if (loaded[a.id].isNullOrBlank()) {
+                val url = actionCtrl?.loadArtistArtwork?.invoke(a.id)
+                if (!url.isNullOrBlank()) {
+                    loaded[a.id] = url
+                    artistAvatars = loaded.toMap()
+                }
+            }
         }
     }
     var nowMillis by remember(album.id) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -693,31 +721,59 @@ private fun CollectionContent(
 
                             if (album.artistName.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
-                                val creatorTarget = when {
-                                    !album.isPlaylist && !album.primaryArtistId.isNullOrBlank() ->
-                                        HomeItem(id = album.primaryArtistId, type = "artists", title = album.artistName, subtitle = "", artworkUrl = null)
-                                    album.isPlaylist && album.curatorItem != null ->
-                                        album.curatorItem
+                                val hasMultipleArtists = !album.isPlaylist && albumArtists.size > 1
+                                val singleCreatorTarget = when {
+                                    !album.isPlaylist && albumArtists.size == 1 -> albumArtists.first()
+                                    album.isPlaylist && album.curatorItem != null -> album.curatorItem
                                     else -> null
                                 }
+                                val isClickableCreator = hasMultipleArtists || singleCreatorTarget != null
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = if (creatorTarget != null) {
+                                    modifier = if (isClickableCreator) {
                                         Modifier
                                             .clip(RoundedCornerShape(10.dp))
-                                            .clickable { onNavigateItem(creatorTarget) }
+                                            .clickable {
+                                                if (hasMultipleArtists) {
+                                                    showArtistPicker = true
+                                                } else if (singleCreatorTarget != null) {
+                                                    onNavigateItem(singleCreatorTarget)
+                                                }
+                                            }
                                             .padding(horizontal = if (textAlign == TextAlign.Start) 0.dp else 10.dp, vertical = 3.dp)
                                     } else Modifier.padding(vertical = 2.dp)
                                 ) {
-                                    if (!artistAvatarUrl.isNullOrBlank()) {
+                                    val shownAvatars = albumArtists.take(3).mapNotNull { a ->
+                                        artistAvatars[a.id]?.takeIf { it.isNotBlank() }?.let { a.title to it }
+                                    }
+                                    if (shownAvatars.size > 1) {
+                                        val avatarSize = 26.dp
+                                        val step = 17.dp
+                                        val totalWidth = avatarSize + step * (shownAvatars.size - 1)
+                                        Box(modifier = Modifier.width(totalWidth).height(avatarSize)) {
+                                            shownAvatars.forEachIndexed { idx, (name, url) ->
+                                                AsyncImage(
+                                                    model = url,
+                                                    contentDescription = name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .offset(x = step * idx)
+                                                        .size(avatarSize)
+                                                        .clip(CircleShape)
+                                                        .background(tonalBtnBg)
+                                                        .border(1.5.dp, pageBg, CircleShape)
+                                                )
+                                            }
+                                        }
+                                    } else if (shownAvatars.size == 1) {
                                         AsyncImage(
-                                            model = artistAvatarUrl,
-                                            contentDescription = album.artistName,
+                                            model = shownAvatars.first().second,
+                                            contentDescription = shownAvatars.first().first,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
                                                 .size(24.dp)
-                                                .clip(RoundedCornerShape(7.dp))
+                                                .clip(CircleShape)
                                                 .background(tonalBtnBg)
                                         )
                                     }
@@ -1227,6 +1283,90 @@ private fun CollectionContent(
                     )
                     Spacer(Modifier.height(12.dp))
                 }
+            }
+        }
+    }
+
+    if (showArtistPicker && albumArtists.size > 1) {
+        ModalBottomSheet(
+            onDismissRequest = { showArtistPicker = false },
+            containerColor = pageBg,
+            contentColor = onPagePrimary
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Ir al artista",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = onPagePrimary,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+                albumArtists.forEach { artist ->
+                    val avatarUrl = artistAvatars[artist.id] ?: artist.artworkUrl
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = cardBg,
+                        contentColor = onPagePrimary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable {
+                                showArtistPicker = false
+                                onNavigateItem(artist.copy(artworkUrl = avatarUrl ?: artist.artworkUrl))
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            if (!avatarUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = avatarUrl,
+                                    contentDescription = artist.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(tonalBtnBg)
+                                )
+                            } else {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(tonalBtnBg)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Person,
+                                        contentDescription = null,
+                                        tint = onPagePrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = artist.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = onPagePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
