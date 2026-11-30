@@ -2,8 +2,10 @@ package com.applemusic.android.ui.home
 
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -129,6 +131,38 @@ class MediaActionController(
 )
 
 val LocalMediaActionController = compositionLocalOf<MediaActionController?> { null }
+
+/**
+ * Toque normal = [onClick]. Mantener presionado un álbum o playlist = vibración háptica y menú de 3 puntos estilo Apple Music.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Modifier.mediaItemClickable(
+    item: HomeItem,
+    onClick: () -> Unit
+): Modifier {
+    val actionCtrl = LocalMediaActionController.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val typeLower = item.type.lowercase()
+    val isAlbumOrPlaylist = typeLower.contains("album") || typeLower.contains("playlist") ||
+        item.id.startsWith("l.") || item.id.startsWith("p.") || item.id.startsWith("pl.")
+    return if (isAlbumOrPlaylist && actionCtrl != null) {
+        this.combinedClickable(
+            onClick = onClick,
+            onLongClick = {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                actionCtrl.onOpenMenu(
+                    MediaMenuRequest(
+                        item = item,
+                        isOwnPlaylist = typeLower == "library-playlists" && item.id.startsWith("p.")
+                    )
+                )
+            }
+        )
+    } else {
+        this.clickable(onClick = onClick)
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -505,34 +539,34 @@ fun MediaActionsBottomSheet(
     val sheetBgColor = if (playerAccent != null) {
         lerp(Color(0xFF101210), playerAccent, 0.34f)
     } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+        Color(0xFF1C1C1E)
     }
     val cardBgColor = if (playerAccent != null) {
         lerp(Color(0xFF151815), playerAccent, 0.48f)
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+        Color(0xFF2C2C2E)
     }
     val badgeBgColor = if (playerAccent != null) {
         lerp(Color(0xFF1D221D), playerAccent, 0.62f)
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHighest
+        Color(0xFF3A3A3C)
     }
     val highlightBgColor = if (playerAccent != null) {
         lerp(playerAccent, Color.White, 0.56f)
     } else {
-        MaterialTheme.colorScheme.primaryContainer
+        Color(0xFFFA243C)
     }
     val highlightFgColor = if (playerAccent != null) {
         lerp(playerAccent, Color.Black, 0.84f)
     } else {
-        MaterialTheme.colorScheme.onPrimaryContainer
+        Color.White
     }
-    val primaryTextColor = if (playerAccent != null) Color.White else MaterialTheme.colorScheme.onSurface
-    val titleColor = if (playerAccent != null) lerp(playerAccent, Color.White, 0.66f) else MaterialTheme.colorScheme.onSurface
-    val mutedTextColor = if (playerAccent != null) Color.White.copy(alpha = 0.76f) else MaterialTheme.colorScheme.onSurfaceVariant
-    val handleColor = if (playerAccent != null) titleColor.copy(alpha = 0.45f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f)
-    val destructiveTextColor = if (playerAccent != null) Color(0xFFFFB4AB) else MaterialTheme.colorScheme.error
-    val destructiveBadgeColor = if (playerAccent != null) Color(0xFF5C1E1B) else MaterialTheme.colorScheme.errorContainer
+    val primaryTextColor = Color.White
+    val titleColor = if (playerAccent != null) lerp(playerAccent, Color.White, 0.66f) else Color.White
+    val mutedTextColor = if (playerAccent != null) Color.White.copy(alpha = 0.76f) else Color(0xFF98989F)
+    val handleColor = if (playerAccent != null) titleColor.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.28f)
+    val destructiveTextColor = if (playerAccent != null) Color(0xFFFFB4AB) else Color(0xFFFF453A)
+    val destructiveBadgeColor = if (playerAccent != null) Color(0xFF5C1E1B) else Color(0x33FF453A)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -921,39 +955,23 @@ private fun MenuActionRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(11.dp),
-                color = badgeColor,
-                modifier = Modifier.size(36.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = tint,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.Normal,
                 color = tint,
                 modifier = Modifier.weight(1f)
             )
-            if (trailingIcon != null) {
-                Icon(
-                    imageVector = trailingIcon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+            Icon(
+                imageVector = trailingIcon ?: icon,
+                contentDescription = null,
+                tint = tint.copy(alpha = 0.92f),
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }

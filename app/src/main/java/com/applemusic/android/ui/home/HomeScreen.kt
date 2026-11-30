@@ -976,7 +976,7 @@ private fun HeroPickCarouselCard(
     Box(
         modifier = modifier
             .background(bgColor)
-            .clickable(onClick = onClick)
+            .mediaItemClickable(item, onClick)
     ) {
         if (hasTallArt) {
             ArtworkBox(
@@ -1107,7 +1107,7 @@ private fun SuperHeroCard(
     Box(
         modifier = modifier
             .background(bgColor)
-            .clickable(onClick = onClick)
+            .mediaItemClickable(item, onClick)
     ) {
         if (!bannerArt.isNullOrBlank()) {
             val isWideBanner = !item.tallArtworkUrl.isNullOrBlank()
@@ -1206,7 +1206,7 @@ private fun SquareMediaCard(
         modifier = Modifier
             .width(156.dp)
             .height(242.dp)
-            .clickable(onClick = onClick)
+            .mediaItemClickable(item, onClick)
     ) {
         Box(modifier = Modifier.size(156.dp)) {
             ArtworkBox(
@@ -1682,7 +1682,7 @@ internal fun EditorialBrowseDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(22.dp))
-                                .clickable { onItemClick(item) }
+                                .mediaItemClickable(item) { onItemClick(item) }
                         ) {
                             Column(
                                 modifier = Modifier

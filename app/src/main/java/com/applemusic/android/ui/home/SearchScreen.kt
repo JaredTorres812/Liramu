@@ -954,7 +954,7 @@ private fun SearchTopResultCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .clickable(onClick = onClick)
+            .mediaItemClickable(item, onClick)
     ) {
         Row(
             modifier = Modifier
@@ -1109,7 +1109,7 @@ private fun SearchArtistCard(
         modifier = Modifier
             .width(148.dp)
             .clip(cardShape)
-            .clickable(onClick = onClick)
+            .mediaItemClickable(item, onClick)
     ) {
         Column(
             modifier = Modifier

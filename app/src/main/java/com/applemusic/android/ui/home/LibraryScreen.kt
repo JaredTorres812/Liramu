@@ -826,7 +826,7 @@ private fun LibraryCollectionGrid(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onItemClick(item) }
+                        .mediaItemClickable(item) { onItemClick(item) }
                 ) {
                     ArtworkBox(
                         artworkUrl = item.artworkUrl,
@@ -1199,7 +1199,7 @@ private fun LibraryPinnedCard(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onItemClick),
+            .mediaItemClickable(item, onItemClick),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Box(

@@ -75,16 +75,12 @@ data class AppSettingsUiState(
     val autoMixEnabled: Boolean = false,
     /** Reproductor grande: `true` = portada inmersiva (de borde a borde), `false` = portada clásica (cuadro). */
     val immersivePlayerCover: Boolean = true,
-    /** Modo Karaoke: muestra el control para reducir la voz en la pantalla de letras. */
-    val karaokeEnabled: Boolean = false,
-    /** Nivel de reducción de voz en Modo Karaoke (0f = voz normal, 1f = reducción máxima). */
-    val karaokeVocalReduction: Float = 0f,
     val equalizer: EqualizerUiState = EqualizerUiState(),
     val userProfile: UserAccountProfile? = null
 )
 
 /**
- * Centraliza configuración persistente de Diseño, Audio (Atmos, Ecualizador, Crossfade, AutoMix, Karaoke),
+ * Centraliza configuración persistente de Diseño, Audio (Atmos, Ecualizador, Crossfade, AutoMix),
  * límites/uso real de Caché y perfil del usuario.
  */
 class AppSettingsManager(context: Context) {
@@ -94,8 +90,6 @@ class AppSettingsManager(context: Context) {
 
     private var eqEngine: Equalizer? = null
     private var bassBoostEngine: BassBoost? = null
-    private var karaokeDynamics: android.media.audiofx.DynamicsProcessing? = null
-    private var karaokeUsingEqFallback: Boolean = false
 
     private val _state = MutableStateFlow(readInitialState())
     val state: StateFlow<AppSettingsUiState> = _state.asStateFlow()
@@ -130,8 +124,6 @@ class AppSettingsManager(context: Context) {
             crossfadeSeconds = crossfadeSec,
             autoMixEnabled = autoMix,
             immersivePlayerCover = prefs.getBoolean(KEY_IMMERSIVE_COVER, true),
-            karaokeEnabled = prefs.getBoolean(KEY_KARAOKE_ENABLED, false),
-            karaokeVocalReduction = 0f,
             userProfile = profile
         )
     }
@@ -410,108 +402,9 @@ class AppSettingsManager(context: Context) {
             .apply()
     }
 
-    fun setKaraokeEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_KARAOKE_ENABLED, enabled).apply()
-        _state.update { it.copy(karaokeEnabled = enabled) }
-        if (!enabled) {
-            setKaraokeVocalReduction(0f)
-        }
-    }
-
-    /**
-     * Modo Karaoke: atenúa la banda vocal (~350 Hz - 3.5 kHz) y realza suavemente graves/agudos
-     * mediante DynamicsProcessing (Android 9+) o el Equalizer del sistema como respaldo.
-     */
-    fun setKaraokeVocalReduction(level: Float) {
-        val clamped = level.coerceIn(0f, 1f)
-        _state.update { it.copy(karaokeVocalReduction = clamped) }
-        applyKaraokeAudioEffect(clamped)
-    }
-
-    private fun applyKaraokeAudioEffect(amount: Float) {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-            runCatching {
-                if (amount <= 0.01f) {
-                    karaokeDynamics?.enabled = false
-                } else {
-                    val dp = karaokeDynamics ?: run {
-                        val cfg = android.media.audiofx.DynamicsProcessing.Config.Builder(
-                            android.media.audiofx.DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                            2,
-                            true, KARAOKE_BAND_CUTOFFS.size,
-                            false, 0,
-                            true, KARAOKE_BAND_CUTOFFS.size,
-                            false
-                        ).build()
-                        android.media.audiofx.DynamicsProcessing(0, 0, cfg).also { karaokeDynamics = it }
-                    }
-                    val preEq = android.media.audiofx.DynamicsProcessing.Eq(true, true, KARAOKE_BAND_CUTOFFS.size)
-                    val postEq = android.media.audiofx.DynamicsProcessing.Eq(true, true, KARAOKE_BAND_CUTOFFS.size)
-                    for (i in KARAOKE_BAND_CUTOFFS.indices) {
-                        val preGainDb = KARAOKE_PRE_GAINS_DB[i] * amount
-                        val postGainDb = KARAOKE_POST_GAINS_DB[i] * amount
-                        preEq.setBand(
-                            i,
-                            android.media.audiofx.DynamicsProcessing.EqBand(true, KARAOKE_BAND_CUTOFFS[i], preGainDb)
-                        )
-                        postEq.setBand(
-                            i,
-                            android.media.audiofx.DynamicsProcessing.EqBand(true, KARAOKE_BAND_CUTOFFS[i], postGainDb)
-                        )
-                    }
-                    dp.setPreEqAllChannelsTo(preEq)
-                    dp.setPostEqAllChannelsTo(postEq)
-                    dp.enabled = true
-                }
-            }.onFailure { err ->
-                Log.w(TAG, "DynamicsProcessing Karaoke error: ${err.message}")
-            }
-        }
-
-        // Aplicar también en el Equalizer del sistema para reforzar el corte vocal y garantizar efecto
-        // en fabricantes (p. ej. Samsung/Xiaomi) donde DynamicsProcessing en sesión 0 tiene menor peso.
-        val eq = eqEngine ?: return
-        if (amount <= 0.01f) {
-            if (karaokeUsingEqFallback) {
-                karaokeUsingEqFallback = false
-                restoreUserEqState()
-            }
-            return
-        }
-        karaokeUsingEqFallback = true
-        runCatching {
-            val eqState = _state.value.equalizer
-            val numBands = eq.numberOfBands.toInt()
-            for (b in 0 until numBands) {
-                val centerHz = eq.getCenterFreq(b.toShort()) / 1000
-                val targetMb = when {
-                    centerHz in 250..4500 -> (eqState.minLevelMb * amount).toInt()
-                    centerHz < 220 -> (450f * amount).toInt().coerceAtMost(eqState.maxLevelMb)
-                    centerHz > 5500 -> (350f * amount).toInt().coerceAtMost(eqState.maxLevelMb)
-                    else -> (eqState.minLevelMb * 0.65f * amount).toInt()
-                }
-                eq.setBandLevel(b.toShort(), targetMb.coerceIn(eqState.minLevelMb, eqState.maxLevelMb).toShort())
-            }
-            eq.enabled = true
-        }
-    }
-
-    private fun restoreUserEqState() {
-        val eq = eqEngine ?: return
-        val eqState = _state.value.equalizer
-        runCatching {
-            eqState.bandLevelsMb.forEachIndexed { idx, mb ->
-                eq.setBandLevel(idx.toShort(), mb.coerceIn(eqState.minLevelMb, eqState.maxLevelMb).toShort())
-            }
-            eq.enabled = eqState.enabled
-        }
-    }
-
     fun release() {
-        runCatching { karaokeDynamics?.release() }
         runCatching { eqEngine?.release() }
         runCatching { bassBoostEngine?.release() }
-        karaokeDynamics = null
         eqEngine = null
         bassBoostEngine = null
     }
@@ -525,23 +418,10 @@ class AppSettingsManager(context: Context) {
         const val KEY_CROSSFADE_SEC = "audio_crossfade_sec"
         const val KEY_AUTOMIX = "audio_automix"
         const val KEY_IMMERSIVE_COVER = "player_immersive_cover"
-        const val KEY_KARAOKE_ENABLED = "audio_karaoke_enabled"
         const val KEY_EQ_ENABLED = "eq_enabled"
         const val KEY_EQ_PRESET = "eq_preset"
         const val KEY_EQ_BANDS = "eq_bands_json"
         const val KEY_BASS_BOOST = "eq_bass_boost"
         const val KEY_USER_PROFILE_JSON = "user_profile_json"
-
-        val KARAOKE_BAND_CUTOFFS = floatArrayOf(
-            80f, 160f, 300f, 550f, 950f, 1500f, 2400f, 3800f, 7500f, 14000f
-        )
-        // Doble etapa PreEq + PostEq: atenuación profunda (-30 a -36 dB) en la banda vocal (300 Hz – 3.8 kHz)
-        // y realce de graves/agudos para mantener la base instrumental con presencia.
-        val KARAOKE_PRE_GAINS_DB = floatArrayOf(
-            2.5f, 2.0f, -10.0f, -16.0f, -18.0f, -18.0f, -16.0f, -11.0f, 1.5f, 2.0f
-        )
-        val KARAOKE_POST_GAINS_DB = floatArrayOf(
-            2.0f, 1.5f, -8.0f, -14.0f, -18.0f, -18.0f, -15.0f, -9.0f, 2.0f, 2.0f
-        )
     }
 }

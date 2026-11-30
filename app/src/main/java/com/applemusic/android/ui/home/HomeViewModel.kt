@@ -1149,8 +1149,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setImmersivePlayerCover(enabled: Boolean) = settingsManager.setImmersivePlayerCover(enabled)
-    fun setKaraokeEnabled(enabled: Boolean) = settingsManager.setKaraokeEnabled(enabled)
-    fun setKaraokeVocalReduction(level: Float) = settingsManager.setKaraokeVocalReduction(level)
 
     fun setAutoMixEnabled(enabled: Boolean) {
         settingsManager.setAutoMixEnabled(enabled)

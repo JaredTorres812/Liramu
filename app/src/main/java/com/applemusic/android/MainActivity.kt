@@ -724,10 +724,7 @@ private fun AppleMusicApp(
                     onSkipToQueueIndex = homeViewModel::skipToQueueIndex,
                     onOpenMoreMenu = { targetItem -> menuRequest = MediaMenuRequest(item = targetItem) },
                     openLyricsNonce = openLyricsNonce,
-                    openQueueNonce = openQueueNonce,
-                    karaokeEnabled = settingsState.karaokeEnabled,
-                    karaokeVocalReduction = settingsState.karaokeVocalReduction,
-                    onSetKaraokeVocalReduction = homeViewModel::setKaraokeVocalReduction
+                    openQueueNonce = openQueueNonce
                 )
             }
 
@@ -870,7 +867,6 @@ private fun AppleMusicApp(
             onSetLanguageOption = homeViewModel::setLanguageOption,
             onSetCrossfadeSeconds = homeViewModel::setCrossfadeSeconds,
             onSetAutoMixEnabled = homeViewModel::setAutoMixEnabled,
-            onSetKaraokeEnabled = homeViewModel::setKaraokeEnabled,
             onSetImmersivePlayerCover = homeViewModel::setImmersivePlayerCover,
             onSetEqualizerEnabled = homeViewModel::setEqualizerEnabled,
             onApplyEqPreset = homeViewModel::applyEqualizerPreset,

@@ -1455,7 +1455,7 @@ private fun ArtistSeeAllOverlay(
                         horizontalAlignment = if (section.isCircular) Alignment.CenterHorizontally else Alignment.Start,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onItemClick(item) }
+                            .mediaItemClickable(item) { onItemClick(item) }
                     ) {
                         val shape = if (section.isCircular) CircleShape else CoverShape
                         ArtworkBox(
@@ -3126,7 +3126,7 @@ private fun DetailCarouselRow(
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             items(distinctItems, key = { "${it.type}_${it.id}" }) { item ->
-                Column(modifier = Modifier.width(148.dp).clickable { onClick(item) }) {
+                Column(modifier = Modifier.width(148.dp).mediaItemClickable(item) { onClick(item) }) {
                     AsyncImage(
                         model = item.artworkUrl,
                         contentDescription = item.title,
