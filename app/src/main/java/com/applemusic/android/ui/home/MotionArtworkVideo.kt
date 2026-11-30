@@ -2,7 +2,9 @@ package com.applemusic.android.ui.home
 
 import android.content.Context
 import android.graphics.Matrix
+import android.net.Uri
 import android.view.TextureView
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -30,6 +32,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -37,6 +40,7 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import java.io.File
 
@@ -72,7 +76,8 @@ private object MotionArtworkCache {
 }
 
 /**
- * Reproduce portadas animadas HLS (`editorialVideo` `.m3u8`) de Apple Music en bucle silencioso:
+ * Reproduce portadas animadas HLS (`editorialVideo` `.m3u8`) o videos locales personalizados (MP4)
+ * en bucle silencioso:
  * - Usa `TextureView` para respetar clips redondeados y superposiciones de Compose sin z-glitches.
  * - Desactiva la pista de audio y el audio-focus para jamás interrumpir la música ni Bluetooth.
  * - Limita la resolución/bitrate y solo aparece con crossfade al renderizarse el primer frame real.
@@ -111,6 +116,10 @@ fun MotionArtworkVideo(
         }
     }
 
+    val isLocalVideo = remember(cleanUrl) {
+        cleanUrl.startsWith("/") || cleanUrl.startsWith("file://") || cleanUrl.startsWith("content://")
+    }
+
     val player = remember(cleanUrl) {
         val trackSelector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
@@ -133,10 +142,16 @@ fun MotionArtworkVideo(
                 repeatMode = Player.REPEAT_MODE_ONE
                 videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
                 playWhenReady = isActive
-                val dsFactory = MotionArtworkCache.dataSourceFactory(context)
-                val mediaSource = HlsMediaSource.Factory(dsFactory)
-                    .setAllowChunklessPreparation(true)
-                    .createMediaSource(MediaItem.fromUri(cleanUrl))
+                val mediaSource = if (isLocalVideo) {
+                    val uri = if (cleanUrl.startsWith("/")) Uri.fromFile(File(cleanUrl)) else Uri.parse(cleanUrl)
+                    ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
+                        .createMediaSource(MediaItem.fromUri(uri))
+                } else {
+                    val dsFactory = MotionArtworkCache.dataSourceFactory(context)
+                    HlsMediaSource.Factory(dsFactory)
+                        .setAllowChunklessPreparation(true)
+                        .createMediaSource(MediaItem.fromUri(cleanUrl))
+                }
                 setMediaSource(mediaSource)
                 prepare()
             }
@@ -190,6 +205,12 @@ fun MotionArtworkVideo(
                 failed = true
             }
         }
+        val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                applyCenterCrop(textureView, videoSize)
+            }
+        }
+        textureView.addOnLayoutChangeListener(layoutListener)
         player.addListener(listener)
         player.setVideoTextureView(textureView)
 
@@ -203,6 +224,7 @@ fun MotionArtworkVideo(
         lifecycleOwner.lifecycle.addObserver(observer)
 
         onDispose {
+            textureView.removeOnLayoutChangeListener(layoutListener)
             lifecycleOwner.lifecycle.removeObserver(observer)
             player.removeListener(listener)
             player.clearVideoTextureView(textureView)

@@ -50,6 +50,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -78,6 +79,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -161,9 +163,31 @@ fun ArtistDetailDialog(
     var loading by remember(seed.id) { mutableStateOf(true) }
     var seeAllSection by remember(seed.id) { mutableStateOf<ArtistSeeAllSection?>(null) }
     var showAboutPage by remember(seed.id) { mutableStateOf(false) }
+    var showCustomizeSheet by remember(seed.id) { mutableStateOf(false) }
     var extractedPhotoColor by remember(seed.id) { mutableStateOf<Color?>(null) }
 
-    val current = artist
+    val artistContext = androidx.compose.ui.platform.LocalContext.current
+    val customOverrides by com.applemusic.android.data.settings.MediaCustomizationStore
+        .ensureLoaded(artistContext)
+        .collectAsState()
+    val canonicalArtistStorageId = artist?.id?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+        ?: seed.catalogId?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+        ?: seed.id.removePrefix("ra.a-")
+    val artistCustom = remember(customOverrides, canonicalArtistStorageId, seed.id) {
+        com.applemusic.android.data.settings.MediaCustomizationStore.resolveArtist(customOverrides, canonicalArtistStorageId)
+            ?: com.applemusic.android.data.settings.MediaCustomizationStore.resolveArtist(customOverrides, seed.id)
+    }
+    val current = remember(artist, artistCustom) {
+        val base = artist ?: return@remember null
+        if (artistCustom == null) base
+        else base.copy(
+            name = artistCustom.customTitle ?: base.name,
+            artworkUrl = artistCustom.customArtworkPath?.let { "file://$it" } ?: base.artworkUrl,
+            heroUrl = artistCustom.customArtworkPath?.let { "file://$it" } ?: base.heroUrl,
+            nameLogoUrl = artistCustom.customTitleImagePath?.let { "file://$it" } ?: base.nameLogoUrl,
+            motionHeroUrl = artistCustom.customMotionVideoPath ?: base.motionHeroUrl
+        )
+    }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topHazeState = rememberHazeState()
     val listState = rememberLazyListState()
@@ -872,9 +896,41 @@ fun ArtistDetailDialog(
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                if (current != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = artistPillBg,
+                        contentColor = onArtistBg,
+                        shadowElevation = 6.dp
+                    ) {
+                        IconButton(onClick = { showCustomizeSheet = true }) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Personalizar artista")
+                        }
+                    }
+                }
             }
         }
         }
+        }
+
+        if (showCustomizeSheet && artist != null) {
+            MediaCustomizeSheet(
+                storageKey = com.applemusic.android.data.settings.MediaCustomizationStore.artistKey(canonicalArtistStorageId),
+                isArtist = true,
+                originalTitle = artist?.name?.ifBlank { seed.title } ?: seed.title,
+                initialOverride = artistCustom,
+                pageBg = artistPageBg,
+                cardBg = artistCardBg,
+                tonalBtnBg = artistPillBg,
+                accentBg = artistAccentPill,
+                accentFg = artistAccentInk,
+                onPrimary = onArtistBg,
+                onMuted = onArtistMuted,
+                onDismiss = { showCustomizeSheet = false }
+            )
         }
 
         seeAllSection?.let { sec ->

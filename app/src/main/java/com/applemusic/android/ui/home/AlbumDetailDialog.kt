@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -58,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -167,8 +171,26 @@ fun AlbumDetailDialog(
     val fullCatalog = fullCatalogDetail
     val hasPartialLibraryAlbum = isLibraryAlbum && fullCatalog != null &&
         fullCatalog.tracks.size > (current?.tracks?.size ?: 0)
-    val rawCoverUrl = current?.artworkUrl?.takeIf { it.isNotBlank() } ?: seed.artworkUrl?.takeIf { it.isNotBlank() }
-    val coverUrl = remember(rawCoverUrl) { rawCoverUrl?.let(::toHighResCollectionArtworkUrl) }
+    val customOverrides by com.applemusic.android.data.settings.MediaCustomizationStore
+        .ensureLoaded(context)
+        .collectAsState()
+    val albumStorageId = current?.catalogId?.takeIf { it.isNotBlank() && !it.startsWith("l.") }
+        ?: current?.id
+        ?: seed.id
+    val albumCustom = remember(customOverrides, current?.id, current?.catalogId, seed.id, seed.catalogId) {
+        com.applemusic.android.data.settings.MediaCustomizationStore.resolveAlbum(
+            customOverrides,
+            current?.id ?: seed.id,
+            current?.catalogId ?: seed.catalogId
+        )
+    }
+    var showCustomizeSheet by remember(seed.id) { mutableStateOf(false) }
+    val rawCoverUrl = albumCustom?.customArtworkPath?.let { "file://$it" }
+        ?: current?.artworkUrl?.takeIf { it.isNotBlank() }
+        ?: seed.artworkUrl?.takeIf { it.isNotBlank() }
+    val coverUrl = remember(rawCoverUrl) {
+        rawCoverUrl?.let { if (it.startsWith("file://")) it else toHighResCollectionArtworkUrl(it) }
+    }
 
     LaunchedEffect(seed.id, coverUrl) {
         if (coverUrl == null) {
@@ -355,14 +377,21 @@ fun AlbumDetailDialog(
                             } else {
                                 seed
                             }
-                            val displayAlbum = remember(activeBase, removedTrackIds) {
-                                if (removedTrackIds.isEmpty()) activeBase
+                            val displayAlbum = remember(activeBase, removedTrackIds, albumCustom) {
+                                val filtered = if (removedTrackIds.isEmpty()) activeBase
                                 else activeBase.copy(tracks = activeBase.tracks.filterNot { it.id in removedTrackIds })
+                                if (albumCustom == null) filtered
+                                else filtered.copy(
+                                    title = albumCustom.customTitle ?: filtered.title,
+                                    artworkUrl = albumCustom.customArtworkPath?.let { "file://$it" } ?: filtered.artworkUrl,
+                                    motionTallUrl = albumCustom.customMotionVideoPath ?: filtered.motionTallUrl
+                                )
                             }
                             CollectionContent(
                                 album = displayAlbum,
                                 seed = activeSeed,
                                 hiResCoverUrl = coverUrl,
+                                customTitleImagePath = albumCustom?.customTitleImagePath,
                                 listState = listState,
                                 topPadding = if (showTrackSearch) 4.dp else 0.dp,
                                 pageBg = pageBg,
@@ -524,6 +553,14 @@ fun AlbumDetailDialog(
                                         }
                                     }
 
+                                    IconButton(onClick = { showCustomizeSheet = true }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = "Personalizar",
+                                            tint = onPagePrimary
+                                        )
+                                    }
+
                                     if (actionCtrl != null) {
                                         IconButton(onClick = { actionCtrl.onToggleFavorite(currentAsItem) }) {
                                             Icon(
@@ -557,6 +594,23 @@ fun AlbumDetailDialog(
                         }
                     }
 
+                    if (showCustomizeSheet && current != null) {
+                        MediaCustomizeSheet(
+                            storageKey = com.applemusic.android.data.settings.MediaCustomizationStore.albumKey(albumStorageId),
+                            isArtist = false,
+                            originalTitle = current.title.ifBlank { seed.title },
+                            initialOverride = albumCustom,
+                            pageBg = pageBg,
+                            cardBg = cardBg,
+                            tonalBtnBg = tonalBtnBg,
+                            accentBg = playBtnBg,
+                            accentFg = playBtnFg,
+                            onPrimary = onPagePrimary,
+                            onMuted = onPageMuted,
+                            onDismiss = { showCustomizeSheet = false }
+                        )
+                    }
+
                     relatedSeeAll?.let { detailSec ->
                         SectionDetailDialog(
                             section = detailSec,
@@ -582,6 +636,7 @@ private fun CollectionContent(
     album: AlbumDetail,
     seed: HomeItem,
     hiResCoverUrl: String?,
+    customTitleImagePath: String? = null,
     listState: androidx.compose.foundation.lazy.LazyListState,
     topPadding: androidx.compose.ui.unit.Dp,
     pageBg: Color,
@@ -708,16 +763,28 @@ private fun CollectionContent(
 
                 // Título + artista + metadatos + Dolby Atmos (centrado en teléfono, alineado a la izquierda en tablet)
                 val titleBlock: @Composable (TextAlign) -> Unit = { textAlign ->
-                            Text(
-                                text = album.title.ifBlank { seed.title },
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Black,
-                                letterSpacing = (-0.5).sp,
-                                color = onPagePrimary,
-                                textAlign = textAlign,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (!customTitleImagePath.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = java.io.File(customTitleImagePath),
+                                    contentDescription = album.title.ifBlank { seed.title },
+                                    contentScale = ContentScale.Fit,
+                                    alignment = if (textAlign == TextAlign.Start) Alignment.CenterStart else Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth(if (textAlign == TextAlign.Start) 0.72f else 0.78f)
+                                        .heightIn(min = 32.dp, max = 72.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = album.title.ifBlank { seed.title },
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = (-0.5).sp,
+                                    color = onPagePrimary,
+                                    textAlign = textAlign,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
 
                             if (album.artistName.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))

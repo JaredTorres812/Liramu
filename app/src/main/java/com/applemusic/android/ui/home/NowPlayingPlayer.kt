@@ -560,23 +560,38 @@ fun ExpandedNowPlayingScreen(
     val lyricsActive = centerMode == NowPlayingCenterMode.LYRICS
     val queueActive = centerMode == NowPlayingCenterMode.QUEUE
 
-    var motionCoverUrl by remember(item.id, item.catalogId, item.title) {
+    val customOverrides by com.applemusic.android.data.settings.MediaCustomizationStore
+        .ensureLoaded(context)
+        .collectAsState()
+    val albumCustomOverride = remember(customOverrides, songAlbumId) {
+        com.applemusic.android.data.settings.MediaCustomizationStore.resolveAlbum(customOverrides, songAlbumId)
+    }
+    val effectiveArtworkModel: Any? = remember(albumCustomOverride?.customArtworkPath, item.artworkUrl) {
+        albumCustomOverride?.customArtworkPath?.let { java.io.File(it) } ?: item.artworkUrl
+    }
+
+    var fetchedMotionCoverUrl by remember(item.id, item.title) {
         mutableStateOf(if (isRadioStream) null else item.motionArtworkUrl)
     }
-    var motionCheckDone by remember(item.id, item.catalogId, item.title) {
+    val motionCoverUrl: String? = when {
+        playback.isVideo || isRadioStream -> null
+        !albumCustomOverride?.customMotionVideoPath.isNullOrBlank() -> albumCustomOverride?.customMotionVideoPath
+        else -> fetchedMotionCoverUrl
+    }
+    var motionCheckDone by remember(item.id, item.title) {
         mutableStateOf(!item.motionArtworkUrl.isNullOrBlank() || isRadioStream || playback.isVideo)
     }
     // Asumir 3:4 por defecto (priorizamos motionDetailTall) para entrar directo a inmersivo sin parpadeo en cuadro;
     // si el video resulta ser 1:1, onVideoAspect lo corrige a 1f y lo acomoda en la tarjeta elevada sin recorte.
-    var motionAspect by remember(item.id, item.catalogId, item.title) { mutableFloatStateOf(0.75f) }
+    var motionAspect by remember(item.id, item.title) { mutableFloatStateOf(0.75f) }
     LaunchedEffect(item.id, item.catalogId, item.title, item.subtitle, item.motionArtworkUrl, playback.isVideo, playback.isBuffering) {
-        if (playback.isVideo) {
-            motionCoverUrl = null
+        if (playback.isVideo || isRadioStream) {
+            fetchedMotionCoverUrl = null
             motionCheckDone = true
-        } else if (motionCoverUrl.isNullOrBlank()) {
+        } else if (fetchedMotionCoverUrl.isNullOrBlank()) {
             val fetched = loadMotionArtwork(item)
             if (!fetched.isNullOrBlank()) {
-                motionCoverUrl = fetched
+                fetchedMotionCoverUrl = fetched
                 motionCheckDone = true
             } else if (!playback.isBuffering || (item.title.isNotBlank() && item.subtitle.isNotBlank())) {
                 motionCheckDone = true
@@ -962,7 +977,7 @@ fun ExpandedNowPlayingScreen(
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             AsyncImage(
-                                model = item.artworkUrl,
+                                model = effectiveArtworkModel,
                                 contentDescription = item.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -1571,15 +1586,20 @@ fun ExpandedNowPlayingScreen(
         // llega justo hasta encima del título y se funde suavemente hacia el fondo sin tapar controles.
         val density = LocalDensity.current
         AnimatedVisibility(
-            visible = heroMode && heroBottomPx > 0f,
-            enter = fadeIn(tween(320)),
-            exit = fadeOut(tween(220))
+            visible = heroMode,
+            enter = fadeIn(tween(260)),
+            exit = fadeOut(tween(200))
         ) {
-            val heroCoverUrl = remember(item.artworkUrl) {
-                item.artworkUrl?.replace(Regex("/\\d+x\\d+([a-zA-Z]*)\\."), "/1200x1200$1.")
+            val heroCoverModel: Any? = remember(albumCustomOverride?.customArtworkPath, item.artworkUrl) {
+                albumCustomOverride?.customArtworkPath?.let { java.io.File(it) }
+                    ?: item.artworkUrl?.replace(Regex("/\\d+x\\d+([a-zA-Z]*)\\."), "/1200x1200$1.")
             }
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val maxAllowedHeight = with(density) { heroBottomPx.coerceAtLeast(0f).toDp() } + 8.dp
+                val maxAllowedHeight = if (heroBottomPx > 0f) {
+                    with(density) { heroBottomPx.toDp() } + 8.dp
+                } else {
+                    maxHeight * 0.56f
+                }
                 val naturalTallHeight = maxWidth / motionAspect.coerceIn(0.65f, 0.92f)
                 val heroHeight = minOf(maxAllowedHeight, naturalTallHeight)
                 Box(
@@ -1604,9 +1624,9 @@ fun ExpandedNowPlayingScreen(
                             )
                         }
                 ) {
-                    if (!heroCoverUrl.isNullOrBlank()) {
+                    if (heroCoverModel != null) {
                         AsyncImage(
-                            model = heroCoverUrl,
+                            model = heroCoverModel,
                             contentDescription = item.title,
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter,

@@ -848,7 +848,7 @@ class HomeRepository(
         return runCatching { loadArtist(artistId)?.artworkUrl?.takeIf { it.isNotBlank() } }.getOrNull()
     }
 
-    /** Carga la página de artista (resolviendo también `library-artists` `r.*`) y jala todas las páginas de Top Songs. */
+    /** Carga la página de artista al instante (1 sola petición o caché) y completa páginas extra de Top Songs en segundo plano. */
     suspend fun loadArtist(artistId: String): ArtistDetail? {
         artistCache[artistId]?.let { return it }
         val creds = tokenManager.getCredentials()
@@ -856,9 +856,8 @@ class HomeRepository(
         val localeTag = locale()
         readDiskCache("artist_v3_${sf}_$artistId", ARTIST_CACHE_TTL_MS)?.let { cachedBody ->
             ArtistDetail.parse(cachedBody)?.let { parsed ->
-                val enriched = enrichArtistTopSongs(parsed, cachedBody)
-                artistCache[artistId] = enriched
-                return enriched
+                artistCache[artistId] = parsed
+                return parsed
             }
         }
         if (artistId.startsWith("r.")) {
@@ -876,7 +875,7 @@ class HomeRepository(
                         ?: runCatching {
                             ampApiService.getArtistRaw(sf, catalogId, locale = localeTag).string()
                         }.getOrNull()?.also { writeDiskCache("artist_v3_${sf}_$catalogId", it) }
-                    val parsed = catBody?.let { ArtistDetail.parse(it)?.let { d -> enrichArtistTopSongs(d, it) } }
+                    val parsed = catBody?.let { ArtistDetail.parse(it) }
                     if (parsed != null) {
                         artistCache[catalogId] = parsed
                         artistCache[artistId] = parsed
@@ -895,35 +894,7 @@ class HomeRepository(
             ampApiService.getArtistRaw(sf, artistId, locale = localeTag).string()
         }.onFailure { Log.w(TAG, "artist error", it) }.getOrNull() ?: return null
         writeDiskCache("artist_v3_${sf}_$artistId", body)
-        return ArtistDetail.parse(body)?.let { enrichArtistTopSongs(it, body) }?.also { artistCache[artistId] = it }
-    }
-
-    /** Recorre todas las páginas `next` de `views.top-songs` para no limitar las canciones populares del artista. */
-    private suspend fun enrichArtistTopSongs(detail: ArtistDetail, artistRawBody: String): ArtistDetail {
-        val firstNext = runCatching {
-            val root = JSONObject(artistRawBody)
-            val dataArr = root.optJSONArray("data") ?: return@runCatching null
-            dataArr.optJSONObject(0)
-                ?.optJSONObject("views")
-                ?.optJSONObject("top-songs")
-                ?.optString("next")
-                ?.takeIf { it.isNotBlank() }
-        }.getOrNull() ?: return detail
-
-        val collected = detail.topSongs.toMutableList()
-        var nextUrl: String? = firstNext
-        var pages = 0
-        while (!nextUrl.isNullOrBlank() && pages < 12) {
-            val pageBody = runCatching {
-                ampApiService.getByUrlRaw(nextUrl!!.removePrefix("/")).string()
-            }.getOrNull() ?: break
-            val (pageItems, followingNext) = WebHomeParser.parseLibraryList(pageBody)
-            if (pageItems.isEmpty()) break
-            collected += pageItems
-            nextUrl = followingNext?.takeIf { it != nextUrl }
-            pages++
-        }
-        return detail.copy(topSongs = collected.distinctBy { it.id })
+        return ArtistDetail.parse(body)?.also { artistCache[artistId] = it }
     }
 
     /** Categorías visuales oficiales de Apple Music para la vista inicial de Buscar. */
