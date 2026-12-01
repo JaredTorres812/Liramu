@@ -1683,16 +1683,38 @@ private fun TrackCardRow(
                 .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val nowPlaying = LocalNowPlayingTrack.current
+            val isNowPlayingTrack = nowPlaying.matches(track.id, track.catalogId)
+
             if (showArtwork && !track.artworkUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = track.artworkUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(tonalBg)
-                )
+                ) {
+                    AsyncImage(
+                        model = track.artworkUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (isNowPlayingTrack) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.48f))
+                        ) {
+                            LiveEqualizerBars(
+                                isPlaying = nowPlaying.isPlaying,
+                                color = Color.White,
+                                barHeight = 16.dp
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.width(12.dp))
             } else {
                 Row(
@@ -1700,22 +1722,30 @@ private fun TrackCardRow(
                     horizontalArrangement = Arrangement.Center,
                     modifier = Modifier.width(38.dp)
                 ) {
-                    if (isTrackFavorite) {
-                        Icon(
-                            imageVector = Icons.Rounded.Star,
-                            contentDescription = "Favorita",
-                            tint = onPagePrimary,
-                            modifier = Modifier.size(13.dp)
+                    if (isNowPlayingTrack) {
+                        LiveEqualizerBars(
+                            isPlaying = nowPlaying.isPlaying,
+                            color = onPagePrimary,
+                            barHeight = 14.dp
                         )
-                        Spacer(Modifier.width(3.dp))
+                    } else {
+                        if (isTrackFavorite) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = "Favorita",
+                                tint = onPagePrimary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                        }
+                        Text(
+                            text = track.number.toString(),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = onPageMuted,
+                            textAlign = TextAlign.Center
+                        )
                     }
-                    Text(
-                        text = track.number.toString(),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = onPageMuted,
-                        textAlign = TextAlign.Center
-                    )
                 }
                 Spacer(Modifier.width(6.dp))
             }

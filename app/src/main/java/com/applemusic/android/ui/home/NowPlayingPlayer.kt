@@ -3966,14 +3966,33 @@ private fun FullScreenQueuePage(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                ArtworkBox(
-                                    artworkUrl = qItem.artworkUrl,
-                                    fallbackColor = Color.White.copy(alpha = 0.14f),
-                                    contentScale = ContentScale.Crop,
+                                Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                )
+                                ) {
+                                    ArtworkBox(
+                                        artworkUrl = qItem.artworkUrl,
+                                        fallbackColor = Color.White.copy(alpha = 0.14f),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    if (isCurrent) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color.Black.copy(alpha = 0.45f))
+                                        ) {
+                                            LiveEqualizerBars(
+                                                isPlaying = playback.isPlaying,
+                                                color = Color.White,
+                                                barHeight = 16.dp
+                                            )
+                                        }
+                                    }
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = qItem.title,

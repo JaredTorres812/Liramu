@@ -131,6 +131,8 @@ import com.applemusic.android.ui.home.HomeScreen
 import com.applemusic.android.ui.home.HomeViewModel
 import com.applemusic.android.ui.home.LibraryScreen
 import com.applemusic.android.ui.home.LocalMediaActionController
+import com.applemusic.android.ui.home.LocalNowPlayingTrack
+import com.applemusic.android.ui.home.NowPlayingTrackSnapshot
 import com.applemusic.android.ui.home.LocalTabResetNonce
 import com.applemusic.android.ui.home.MediaActionController
 import com.applemusic.android.ui.home.MediaActionsBottomSheet
@@ -396,8 +398,17 @@ private fun AppleMusicApp(
     val appStrings = remember(settingsState.languageOption) {
         com.applemusic.android.ui.theme.AppStrings.forLanguageOption(settingsState.languageOption)
     }
+    val nowPlayingSnapshot = remember(playback.currentItem?.id, playback.currentItem?.catalogId, playback.currentItem?.title, playback.isPlaying) {
+        NowPlayingTrackSnapshot(
+            id = playback.currentItem?.id,
+            catalogId = playback.currentItem?.catalogId,
+            title = playback.currentItem?.title,
+            isPlaying = playback.isPlaying
+        )
+    }
     CompositionLocalProvider(
         LocalMediaActionController provides actionController,
+        LocalNowPlayingTrack provides nowPlayingSnapshot,
         LocalTabResetNonce provides tabResetNonce,
         com.applemusic.android.ui.theme.LocalAppStrings provides appStrings
     ) {
