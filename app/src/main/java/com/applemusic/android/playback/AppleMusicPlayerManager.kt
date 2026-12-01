@@ -1023,7 +1023,7 @@ class AppleMusicPlayerManager(
      * tocar cualquiera de ellas el audio arranque al instante. Es barata: 1 petición en lote al catálogo y
      * resolución completa solo de las primeras [fullResolveCount].
      */
-    fun prefetchAtmosTracks(items: List<HomeItem>, fullResolveCount: Int = 3) {
+    fun prefetchAtmosTracks(items: List<HomeItem>, fullResolveCount: Int = 12, warmCount: Int = 2) {
         val st = _state.value
         val atmosEnabled = st.atmosMode != AtmosPreferenceMode.OFF &&
             (st.dolbyCapabilities.isDolbyAtmosSupported || st.atmosMode == AtmosPreferenceMode.ALWAYS_ON)
@@ -1041,7 +1041,8 @@ class AppleMusicPlayerManager(
             storefront = creds.storefront.ifBlank { "us" },
             developerToken = devToken,
             userToken = userToken,
-            fullResolveCount = fullResolveCount
+            fullResolveCount = fullResolveCount,
+            warmCount = warmCount
         )
     }
 
