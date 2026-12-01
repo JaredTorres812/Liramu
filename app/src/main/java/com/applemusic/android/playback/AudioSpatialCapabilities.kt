@@ -127,8 +127,12 @@ object AudioSpatialCapabilities {
         runCatching {
             val prefs = MediaPlaybackPreferences.with(context.applicationContext)
             val sdkAtmos = when (atmosMode) {
+                // En MediaPlayback-release-1.1.4.aar, el selector HLS de variantes `ec-3` (Dolby Atmos)
+                // exige explícitamente `ALWAYS_ON` (con `AUTOMATIC` omite las pistas `ec-3`).
+                // Como ya validamos `caps.isDolbyAtmosSupported` aquí, enviamos `ALWAYS_ON` en modo Automático
+                // cuando el dispositivo es compatible.
                 AtmosPreferenceMode.AUTOMATIC ->
-                    if (caps.isDolbyAtmosSupported) DolbyAtmosState.AUTOMATIC else DolbyAtmosState.OFF
+                    if (caps.isDolbyAtmosSupported) DolbyAtmosState.ALWAYS_ON else DolbyAtmosState.OFF
                 AtmosPreferenceMode.ALWAYS_ON -> DolbyAtmosState.ALWAYS_ON
                 AtmosPreferenceMode.OFF -> DolbyAtmosState.OFF
             }
@@ -137,12 +141,14 @@ object AudioSpatialCapabilities {
             val quality = if (atmosActive) AudioQuality.DOLBY_ATMOS else AudioQuality.HIGH_QUALITY
             prefs.setDolbyAtmosState(sdkAtmos)
             prefs.setLosslessEnabled(false)
+            prefs.setCellularDataEnabled(true)
             prefs.setHighQualityOnCellularEnabled(true)
+            prefs.setBitStreamSwitching(true)
             prefs.setWifiAudioQuality(quality)
             prefs.setCellularAudioQuality(quality)
             Log.d(
                 TAG,
-                "Applied Apple SDK prefs: dolby=${prefs.dolbyAtmosState}, wifi=${prefs.wifiAudioQuality}, cellular=${prefs.cellularAudioQuality}"
+                "Applied Apple SDK prefs: mode=$atmosMode sdkDolby=${prefs.dolbyAtmosState}, wifi=${prefs.wifiAudioQuality}, cellular=${prefs.cellularAudioQuality}"
             )
         }.onFailure {
             Log.w(TAG, "No se pudo configurar MediaPlaybackPreferences", it)

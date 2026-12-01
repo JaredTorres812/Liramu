@@ -539,12 +539,47 @@ class AppleMusicPlayerManager(
     }
 
     fun setAtmosMode(mode: AtmosPreferenceMode) {
+        val prevMode = _state.value.atmosMode
         audioPrefs.edit().putString(KEY_ATMOS_MODE, mode.name).apply()
         val caps = AudioSpatialCapabilities.inspectDeviceCapabilities(appContext)
         AudioSpatialCapabilities.applyNativePreferences(appContext, mode, caps)
         // Al reactivar Atmos se vuelve a intentar el motor nativo (el web nunca entrega Atmos).
-        if (mode != AtmosPreferenceMode.OFF) nativeRejectedWebToken = false
-        _state.update { it.copy(atmosMode = mode, dolbyCapabilities = caps) }
+        if (mode != AtmosPreferenceMode.OFF) {
+            nativeRejectedWebToken = false
+            audioPrefs.edit().remove(KEY_NATIVE_REJECTED_TOKEN).apply()
+        }
+        _state.update { it.copy(atmosMode = mode, dolbyCapabilities = caps, audioVariantBadge = null) }
+
+        // Si hay una canción activa (no video ni radio) y cambió el modo, recargar en el mismo segundo
+        // para que el motor nativo aplique Dolby Atmos / Estéreo al instante.
+        val st = _state.value
+        val activeItem = st.currentItem
+        if (prevMode != mode && activeItem != null && !st.isVideo) {
+            val t = activeItem.type.lowercase()
+            if (!t.contains("station") && !activeItem.id.startsWith("ra.")) {
+                val elapsed = if (st.isPlaying) (SystemClock.elapsedRealtime() - st.positionUpdatedAtElapsedMs).coerceIn(0L, 1_500L) else 0L
+                val resumePosMs = (st.positionMs + elapsed).coerceAtLeast(0L)
+                val req = pendingRequest?.copy(item = activeItem) ?: PlayRequest(
+                    item = activeItem,
+                    container = null,
+                    startIndex = 0,
+                    shuffle = st.shuffleEnabled
+                )
+                mainHandler.post {
+                    playItem(
+                        item = req.item,
+                        container = req.container,
+                        startIndex = st.queuePosition.coerceAtLeast(0),
+                        shuffle = st.shuffleEnabled,
+                        preloadedTracks = req.preloadedTracks
+                    )
+                    if (resumePosMs > 1_000L) {
+                        pendingResumeSeekMs = resumePosMs
+                        pendingResumeSeekSetAtMs = SystemClock.elapsedRealtime()
+                    }
+                }
+            }
+        }
     }
 
     fun prewarmWebPlayer() {
@@ -2185,13 +2220,15 @@ class AppleMusicPlayerManager(
             if (controller.playbackState == PlaybackState.PLAYING) {
                 applyPendingNativeResumeSeek(controller)
             }
+            val badge = AudioSpatialCapabilities.mapAudioVariantBadge(controller.audioVariant)
             val nowMs = SystemClock.elapsedRealtime()
             val rawPos = controller.currentPosition.coerceAtLeast(0L)
             _state.update {
                 val cleanPos = filterStaleSeekPosition(rawPos, it.positionMs, nowMs)
                 it.copy(
                     positionMs = cleanPos,
-                    durationMs = controller.duration.coerceAtLeast(it.durationMs)
+                    durationMs = controller.duration.coerceAtLeast(it.durationMs),
+                    audioVariantBadge = badge ?: it.audioVariantBadge
                 )
             }
         }
