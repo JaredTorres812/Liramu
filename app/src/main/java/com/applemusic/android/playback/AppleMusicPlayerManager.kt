@@ -1018,6 +1018,33 @@ class AppleMusicPlayerManager(
         return true
     }
 
+    /**
+     * Precarga Dolby Atmos de las canciones que el usuario está viendo (álbum/playlist abierta) para que al
+     * tocar cualquiera de ellas el audio arranque al instante. Es barata: 1 petición en lote al catálogo y
+     * resolución completa solo de las primeras [fullResolveCount].
+     */
+    fun prefetchAtmosTracks(items: List<HomeItem>, fullResolveCount: Int = 3) {
+        val st = _state.value
+        val atmosEnabled = st.atmosMode != AtmosPreferenceMode.OFF &&
+            (st.dolbyCapabilities.isDolbyAtmosSupported || st.atmosMode == AtmosPreferenceMode.ALWAYS_ON)
+        if (!atmosEnabled) return
+        if (effectiveTransitionMs() > 0L && st.atmosMode != AtmosPreferenceMode.ALWAYS_ON) return
+        val creds = tokenManager.getCredentials()
+        // Mismas condiciones que tryPlayViaAtmosExoEngine: sin .p8 nativo se usa siempre ExoPlayer Atmos.
+        val devToken = creds.developerToken.ifBlank { creds.webDeveloperToken }
+        val userToken = creds.musicUserToken.ifBlank { creds.webUserToken }
+        if (devToken.isBlank() || userToken.isBlank()) return
+        val ids = items.mapNotNull { resolveNumericCatalogId(it) }.distinct()
+        if (ids.isEmpty()) return
+        atmosExoEngine.prefetchCatalogSongs(
+            catalogSongIds = ids,
+            storefront = creds.storefront.ifBlank { "us" },
+            developerToken = devToken,
+            userToken = userToken,
+            fullResolveCount = fullResolveCount
+        )
+    }
+
     private fun playAtmosQueueIndex(index: Int) {
         val st = _state.value
         val qItem = st.queueItems.getOrNull(index) ?: return

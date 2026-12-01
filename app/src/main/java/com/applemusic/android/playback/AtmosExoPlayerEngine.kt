@@ -15,7 +15,14 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
@@ -34,6 +41,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.URI
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -49,6 +57,11 @@ import java.util.concurrent.atomic.AtomicLong
  * - Buffer inicial agresivo (`bufferForPlaybackMs = 150 ms`) + `allowChunklessPreparation(true)`.
  * - Caché en memoria de manifiestos resueltos, URLs `enhancedHls` en lote (`?ids=...`) y caché negativa
  *   para pistas sin Atmos (fallback instantáneo a WebView sin bajar el master `.m3u8`).
+ * - Carga instantánea al tocar: las canciones visibles (álbum/playlist abierta y próximas en cola) se
+ *   resuelven en paralelo ANTES del toque y su primer segmento de audio queda en caché de disco
+ *   ([SimpleCache]); si el usuario toca una canción que aún se está precargando, se reutiliza esa misma
+ *   resolución en curso en vez de empezar de cero.
+ * - ExoPlayer descarga los segmentos con el mismo [OkHttpClient] (conexiones TLS ya abiertas y reutilizadas).
  */
 @OptIn(UnstableApi::class)
 class AtmosExoPlayerEngine(
@@ -82,7 +95,7 @@ class AtmosExoPlayerEngine(
         }
     }
 
-    private val prefetchExecutor = Executors.newFixedThreadPool(2) { r ->
+    private val prefetchExecutor = Executors.newFixedThreadPool(3) { r ->
         Thread(r, "LiramuAtmosPrefetch").apply {
             isDaemon = true
             priority = Thread.NORM_PRIORITY - 1
@@ -92,6 +105,19 @@ class AtmosExoPlayerEngine(
     private val resolvedCache = ConcurrentHashMap<String, CachedAtmosStream>()
     private val enhancedUrlCache = ConcurrentHashMap<String, String>()
     private val noAtmosCache = ConcurrentHashMap<String, Long>()
+    /** Resoluciones en curso: un toque sobre una canción que se está precargando se une a esta tarea. */
+    private val inflight = ConcurrentHashMap<String, CompletableFuture<ResolvedAtmosStream?>>()
+    /** Primeros segmentos ya calentados en caché de disco (clave = URL#offset). */
+    private val warmedSegments = ConcurrentHashMap<String, Boolean>()
+
+    /** Fuente de datos compartida: OkHttp (pool de conexiones caliente) + caché de disco de segmentos. */
+    private val mediaDataSourceFactory: DataSource.Factory by lazy {
+        val upstream = DefaultDataSource.Factory(appContext, OkHttpDataSource.Factory(httpClient))
+        CacheDataSource.Factory()
+            .setCache(sharedMediaCache(appContext))
+            .setUpstreamDataSourceFactory(upstream)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
 
     private data class CachedAtmosStream(
         val stream: ResolvedAtmosStream,
@@ -125,6 +151,15 @@ class AtmosExoPlayerEngine(
     /** Precalienta la instancia de ExoPlayer en el hilo principal para eliminar latencia en la primera canción. */
     fun prewarm() {
         mainHandler.post { runCatching { ensurePlayer() } }
+        // Abrir de antemano las conexiones TLS (catálogo + licencia Widevine) para ahorrar el handshake al tocar.
+        prefetchExecutor.execute {
+            listOf("https://amp-api.music.apple.com/", "https://play.itunes.apple.com/").forEach { url ->
+                runCatching {
+                    httpClient.newCall(Request.Builder().url(url).head().build()).execute().close()
+                }
+            }
+            runCatching { sharedMediaCache(appContext) }
+        }
     }
 
     private fun ensurePlayer(): ExoPlayer {
@@ -262,68 +297,117 @@ class AtmosExoPlayerEngine(
         return entry.stream
     }
 
+    private fun isNegativeCached(key: String): Boolean {
+        val negAt = noAtmosCache[key] ?: return false
+        if (System.currentTimeMillis() - negAt < NO_ATMOS_CACHE_TTL_MS) return true
+        noAtmosCache.remove(key, negAt)
+        return false
+    }
+
     /**
-     * Precarga en lote (`?ids=...&extend=extendedAssetUrls`) las URLs `enhancedHls` de las próximas
-     * canciones en cola en UNA sola petición HTTP y resuelve las 2 primeras en segundo plano.
+     * Devuelve la resolución Atmos de [songId]: inmediata si está en caché, la tarea en curso si ya se está
+     * precargando (sin duplicar peticiones) o una nueva tarea en [executor].
+     * El resultado `null` significa "la canción no tiene Dolby Atmos"; un error de red NO se cachea como negativo.
+     */
+    private fun resolveAsync(
+        songId: String,
+        storefront: String,
+        devToken: String,
+        userToken: String,
+        executor: java.util.concurrent.Executor
+    ): CompletableFuture<ResolvedAtmosStream?> {
+        val key = "${storefront}_$songId"
+        getCachedResolved(key)?.let { return CompletableFuture.completedFuture(it) }
+        if (isNegativeCached(key)) return CompletableFuture.completedFuture(null)
+        val fresh = CompletableFuture<ResolvedAtmosStream?>()
+        inflight.putIfAbsent(key, fresh)?.let { return it }
+        val task = Runnable {
+            val result = runCatching {
+                resolveAtmosPlaylist(songId, storefront, devToken, userToken)
+            }
+            result.onSuccess { resolved ->
+                if (resolved != null) {
+                    resolvedCache[key] = CachedAtmosStream(resolved, System.currentTimeMillis())
+                } else {
+                    noAtmosCache[key] = System.currentTimeMillis()
+                }
+            }.onFailure {
+                Log.w(TAG, "No se pudo resolver Atmos HLS para $songId: ${it.message}")
+            }
+            inflight.remove(key, fresh)
+            fresh.complete(result.getOrNull())
+        }
+        runCatching { executor.execute(task) }.onFailure {
+            inflight.remove(key, fresh)
+            fresh.complete(null)
+        }
+        return fresh
+    }
+
+    /**
+     * Precarga en lote (`?ids=...&extend=extendedAssetUrls`) las URLs `enhancedHls` de [catalogSongIds] en UNA
+     * sola petición HTTP y resuelve por completo (manifiestos + init parcheado + primer segmento en caché de
+     * disco) las primeras [fullResolveCount] en paralelo, para que al tocarlas suenen al instante.
      */
     fun prefetchCatalogSongs(
         catalogSongIds: List<String>,
         storefront: String,
         developerToken: String,
-        userToken: String
+        userToken: String,
+        fullResolveCount: Int = 3
     ) {
         val cleanIds = catalogSongIds
             .map { it.trim() }
             .filter { it.isNotEmpty() && it.all(Char::isDigit) }
             .distinct()
-            .take(8)
+            .take(MAX_BATCH_IDS)
         if (cleanIds.isEmpty()) return
 
         val missingBatch = cleanIds.filter { id ->
             val key = "${storefront}_$id"
             getCachedResolved(key) == null &&
                 !enhancedUrlCache.containsKey(key) &&
-                (noAtmosCache[key]?.let { System.currentTimeMillis() - it >= NO_ATMOS_CACHE_TTL_MS } ?: true)
+                !inflight.containsKey(key) &&
+                !isNegativeCached(key)
         }
 
-        prefetchExecutor.execute {
-            if (missingBatch.isNotEmpty()) {
-                runCatching {
-                    val batchUrl = "https://amp-api.music.apple.com/v1/catalog/$storefront/songs?ids=${missingBatch.joinToString(",")}&extend=extendedAssetUrls"
-                    val jsonText = httpGetText(batchUrl, developerToken, userToken) ?: return@runCatching
-                    val dataArr = JSONObject(jsonText).optJSONArray("data") ?: return@runCatching
-                    for (i in 0 until dataArr.length()) {
-                        val songObj = dataArr.optJSONObject(i) ?: continue
-                        val sid = songObj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                        val attrs = songObj.optJSONObject("attributes") ?: continue
-                        val key = "${storefront}_$sid"
-                        if (!hasAtmosTrait(attrs)) {
-                            noAtmosCache[key] = System.currentTimeMillis()
-                            continue
-                        }
-                        val hls = attrs.optJSONObject("extendedAssetUrls")?.optString("enhancedHls").orEmpty()
-                        if (hls.isNotBlank()) {
-                            enhancedUrlCache[key] = hls
-                        } else {
-                            noAtmosCache[key] = System.currentTimeMillis()
+        runCatching {
+            prefetchExecutor.execute {
+                if (missingBatch.isNotEmpty()) {
+                    runCatching {
+                        val batchUrl = "https://amp-api.music.apple.com/v1/catalog/$storefront/songs?ids=${missingBatch.joinToString(",")}&extend=extendedAssetUrls"
+                        val jsonText = httpGetText(batchUrl, developerToken, userToken) ?: return@runCatching
+                        val dataArr = JSONObject(jsonText).optJSONArray("data") ?: return@runCatching
+                        for (i in 0 until dataArr.length()) {
+                            val songObj = dataArr.optJSONObject(i) ?: continue
+                            val sid = songObj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                            val attrs = songObj.optJSONObject("attributes") ?: continue
+                            val key = "${storefront}_$sid"
+                            if (!hasAtmosTrait(attrs)) {
+                                noAtmosCache[key] = System.currentTimeMillis()
+                                continue
+                            }
+                            val hls = attrs.optJSONObject("extendedAssetUrls")?.optString("enhancedHls").orEmpty()
+                            if (hls.isNotBlank()) {
+                                enhancedUrlCache[key] = hls
+                            } else {
+                                noAtmosCache[key] = System.currentTimeMillis()
+                            }
                         }
                     }
                 }
-            }
-            // Resolver completamente (master + ec-3 + init parcheado) las primeras 2 canciones en cola
-            cleanIds.take(2).forEach { id ->
-                val key = "${storefront}_$id"
-                if (getCachedResolved(key) != null) return@forEach
-                val negAt = noAtmosCache[key]
-                if (negAt != null && System.currentTimeMillis() - negAt < NO_ATMOS_CACHE_TTL_MS) return@forEach
-                val resolved = runCatching {
-                    resolveAtmosPlaylist(id, storefront, developerToken, userToken)
-                }.getOrNull()
-                if (resolved != null) {
-                    resolvedCache[key] = CachedAtmosStream(resolved, System.currentTimeMillis())
-                } else {
-                    noAtmosCache[key] = System.currentTimeMillis()
-                }
+                // Resolver por completo en paralelo las primeras canciones con Atmos y calentar su primer segmento
+                cleanIds
+                    .filter { !isNegativeCached("${storefront}_$it") }
+                    .take(fullResolveCount.coerceAtLeast(0))
+                    .forEach { id ->
+                        resolveAsync(id, storefront, developerToken, userToken, prefetchExecutor)
+                            .thenAccept { resolved ->
+                                if (resolved != null) {
+                                    runCatching { prefetchExecutor.execute { warmFirstSegment(resolved) } }
+                                }
+                            }
+                    }
             }
         }
     }
@@ -331,6 +415,7 @@ class AtmosExoPlayerEngine(
     /**
      * Intenta resolver y reproducir la variante Dolby Atmos (`ec-3`) de [catalogSongId].
      * Si la canción no tiene pista Atmos o falla Widevine/red, invoca [Callbacks.onFallbackRequired].
+     * Debe llamarse desde el hilo principal.
      */
     fun playCatalogSong(
         catalogSongId: String,
@@ -345,58 +430,78 @@ class AtmosExoPlayerEngine(
         pendingSeekMs = startPositionMs
         mainHandler.removeCallbacks(pollRunnable)
 
-        val key = "${storefront}_$catalogSongId"
-        val negAt = noAtmosCache[key]
-        if (negAt != null && System.currentTimeMillis() - negAt < NO_ATMOS_CACHE_TTL_MS) {
-            stopInternal()
-            callbacks.onFallbackRequired("Sin pista Dolby Atmos (caché)")
-            return
-        }
+        val future = resolveAsync(catalogSongId, storefront, developerToken, userToken, ioExecutor)
 
-        // Hit inmediato en caché (0 ms de red para manifiestos e init!)
-        getCachedResolved(key)?.let { cached ->
+        fun handle(resolved: ResolvedAtmosStream?) {
+            if (requestSeq.get() != seq || !isActive) return
+            if (resolved == null) {
+                stopInternal()
+                callbacks.onFallbackRequired("Sin pista Dolby Atmos disponible en enhancedHls")
+                return
+            }
             startExoPlayback(
                 songId = catalogSongId,
-                resolved = cached,
+                resolved = resolved,
                 devToken = developerToken,
                 userToken = userToken
             )
+        }
+
+        // Hit inmediato en caché (0 ms de red): arrancar ya mismo, sin saltos de hilo.
+        if (future.isDone) {
+            handle(future.getNow(null))
             return
         }
+        future.whenComplete { resolved, _ -> mainHandler.post { handle(resolved) } }
+    }
 
-        ioExecutor.execute {
-            val resolved = runCatching {
-                resolveAtmosPlaylist(
-                    songId = catalogSongId,
-                    storefront = storefront,
-                    devToken = developerToken,
-                    userToken = userToken
-                )
-            }.onFailure {
-                Log.w(TAG, "No se pudo resolver Atmos HLS para $catalogSongId: ${it.message}")
-            }.getOrNull()
+    /**
+     * Descarga a la caché de disco el primer segmento (cifrado) de audio para que ExoPlayer no espere red al
+     * arrancar: tras el toque solo queda la petición de licencia Widevine.
+     */
+    private fun warmFirstSegment(resolved: ResolvedAtmosStream) {
+        val playlistFile = (resolved.intro ?: resolved.main).file
+        val spec = runCatching { firstSegmentDataSpec(playlistFile.readText()) }.getOrNull() ?: return
+        val warmKey = "${spec.uri}#${spec.position}"
+        if (warmedSegments.putIfAbsent(warmKey, true) != null) return
+        runCatching {
+            CacheWriter(
+                mediaDataSourceFactory.createDataSource() as CacheDataSource,
+                spec,
+                /* temporaryBuffer = */ null,
+                /* progressListener = */ null
+            ).cache()
+        }.onFailure {
+            warmedSegments.remove(warmKey)
+            Log.d(TAG, "No se pudo precalentar el primer segmento: ${it.message}")
+        }
+    }
 
-            if (resolved != null) {
-                resolvedCache[key] = CachedAtmosStream(resolved, System.currentTimeMillis())
-            } else {
-                noAtmosCache[key] = System.currentTimeMillis()
-            }
-
-            mainHandler.post {
-                if (requestSeq.get() != seq || !isActive) return@post
-                if (resolved == null) {
-                    stopInternal()
-                    callbacks.onFallbackRequired("Sin pista Dolby Atmos disponible en enhancedHls")
-                    return@post
+    private fun firstSegmentDataSpec(playlist: String): DataSpec? {
+        var byteRange: Pair<Long, Long?>? = null
+        for (raw in playlist.lineSequence()) {
+            val line = raw.trim()
+            when {
+                line.isEmpty() -> Unit
+                line.startsWith("#EXT-X-BYTERANGE:") -> {
+                    val value = line.substringAfter(':')
+                    val length = value.substringBefore('@').toLongOrNull()
+                    val offset = value.substringAfter('@', "0").toLongOrNull() ?: 0L
+                    if (length != null) byteRange = offset to length
                 }
-                startExoPlayback(
-                    songId = catalogSongId,
-                    resolved = resolved,
-                    devToken = developerToken,
-                    userToken = userToken
-                )
+                line.startsWith("#") -> Unit
+                line.startsWith("http://") || line.startsWith("https://") -> {
+                    val builder = DataSpec.Builder().setUri(Uri.parse(line))
+                    byteRange?.let { (offset, length) ->
+                        builder.setPosition(offset)
+                        if (length != null) builder.setLength(length)
+                    }
+                    return builder.build()
+                }
+                else -> return null
             }
         }
+        return null
     }
 
     private fun startExoPlayback(
@@ -407,7 +512,7 @@ class AtmosExoPlayerEngine(
     ) {
         runCatching {
             val player = ensurePlayer()
-            val dataSourceFactory = DefaultDataSource.Factory(appContext)
+            val dataSourceFactory = mediaDataSourceFactory
 
             fun buildPartSource(part: PlaylistPart): MediaSource {
                 val drmCallback = AppleWidevineDrmCallback(
@@ -543,7 +648,8 @@ class AtmosExoPlayerEngine(
         // 1. Obtener enhancedHls (desde caché de lote o catálogo individual)
         val enhancedHlsUrl = enhancedUrlCache[key] ?: run {
             val songUrl = "https://amp-api.music.apple.com/v1/catalog/$storefront/songs/$songId?extend=extendedAssetUrls"
-            val songJsonText = httpGetText(songUrl, devToken, userToken) ?: return null
+            val songJsonText = httpGetText(songUrl, devToken, userToken)
+                ?: throw java.io.IOException("Catálogo no disponible para $songId")
             val attrs = JSONObject(songJsonText)
                 .optJSONArray("data")
                 ?.optJSONObject(0)
@@ -560,11 +666,13 @@ class AtmosExoPlayerEngine(
         }
 
         // 2. Descargar el manifiesto maestro y elegir variante ec-3 (Dolby Atmos)
-        val masterText = httpGetText(enhancedHlsUrl, null, null) ?: return null
+        val masterText = httpGetText(enhancedHlsUrl, null, null)
+            ?: throw java.io.IOException("Master enhancedHls no disponible")
         val atmosVariantUrl = selectAtmosVariantUrl(masterText, enhancedHlsUrl) ?: return null
 
         // 3. Descargar media playlist de la pista ec-3
-        val mediaPlaylistText = httpGetText(atmosVariantUrl, null, null) ?: return null
+        val mediaPlaylistText = httpGetText(atmosVariantUrl, null, null)
+            ?: throw java.io.IOException("Media playlist ec-3 no disponible")
         val widevineUris = mediaPlaylistText.lines()
             .filter { it.startsWith("#EXT-X-KEY:") && it.contains(WIDEVINE_KEYFORMAT, ignoreCase = true) }
             .mapNotNull { ATTR_URI.find(it)?.groupValues?.get(1) }
@@ -578,7 +686,8 @@ class AtmosExoPlayerEngine(
         // 4. Descargar init segment (#EXT-X-MAP) y parchear tenc.default_KID
         val mapMatch = EXT_X_MAP_URI_REGEX.find(mediaPlaylistText) ?: return null
         val initUrl = resolveUri(mapMatch.groupValues[1], atmosVariantUrl)
-        val rawInitBytes = httpGetBytes(initUrl) ?: return null
+        val rawInitBytes = httpGetBytes(initUrl)
+            ?: throw java.io.IOException("Init segment no disponible")
         val patchedInitBytes = patchInitSegmentKids(rawInitBytes, kids)
 
         // Limpiar archivos viejos para no acumular caché
@@ -866,6 +975,23 @@ class AtmosExoPlayerEngine(
         private const val TAG = "AtmosExoEngine"
         private const val RESOLVED_CACHE_TTL_MS = 12 * 60_000L
         private const val NO_ATMOS_CACHE_TTL_MS = 10 * 60_000L
+        private const val MAX_BATCH_IDS = 25
+        private const val MEDIA_CACHE_BYTES = 150L * 1024L * 1024L
+
+        @Volatile
+        private var mediaCache: SimpleCache? = null
+
+        /** SimpleCache solo admite una instancia por carpeta en todo el proceso. */
+        private fun sharedMediaCache(context: Context): SimpleCache {
+            mediaCache?.let { return it }
+            return synchronized(this) {
+                mediaCache ?: SimpleCache(
+                    File(context.applicationContext.cacheDir, "atmos_media"),
+                    LeastRecentlyUsedCacheEvictor(MEDIA_CACHE_BYTES),
+                    StandaloneDatabaseProvider(context.applicationContext)
+                ).also { mediaCache = it }
+            }
+        }
         private const val APPLE_ORIGIN = "https://music.apple.com"
         private const val LICENSE_ENDPOINT =
             "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense"

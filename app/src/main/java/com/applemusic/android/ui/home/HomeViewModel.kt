@@ -698,7 +698,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun loadMediaDetail(item: HomeItem) =
-        runCatching { repository.loadMediaDetail(item) }.getOrNull()
+        runCatching { repository.loadMediaDetail(item) }.getOrNull()?.also { detail ->
+            // Precargar Dolby Atmos de las canciones visibles: al tocar cualquiera suena al instante.
+            runCatching {
+                playerManager.prefetchAtmosTracks(
+                    detail.tracks
+                        .filter { it.isAvailable }
+                        .take(25)
+                        .map { t -> HomeItem(id = t.id, type = t.type, title = t.title, subtitle = t.artistName, artworkUrl = null, catalogId = t.catalogId) }
+                )
+            }
+        }
 
     suspend fun loadArtist(artistId: String) =
         runCatching { repository.loadArtist(artistId) }.getOrNull()
