@@ -1024,11 +1024,6 @@ private fun CollectionContent(
                                 }
                             }
 
-                            // Símbolo Dolby Atmos si el álbum está disponible en Atmos
-                            if (album.hasAtmos) {
-                                Spacer(Modifier.height(8.dp))
-                                DolbyAtmosBadge(tint = onPagePrimary)
-                            }
                 }
 
                 // Botones (Aleatorio | Reproducir | Biblioteca), Replay y nota editorial

@@ -458,37 +458,6 @@ fun AccountConfigSheet(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    // Dolby Atmos: No | Automático | Siempre
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Rounded.SurroundSound, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text(
-                                text = "Dolby Atmos",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            val options = listOf(
-                                AtmosPreferenceMode.OFF to strings.atmosOff,
-                                AtmosPreferenceMode.AUTOMATIC to strings.atmosAuto,
-                                AtmosPreferenceMode.ALWAYS_ON to strings.atmosAlways
-                            )
-                            options.forEachIndexed { idx, (modeOpt, label) ->
-                                SegmentedButton(
-                                    selected = atmosMode == modeOpt,
-                                    onClick = { onSetAtmosMode(modeOpt) },
-                                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size)
-                                ) {
-                                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-
                     // Crossfade (0..12s)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(

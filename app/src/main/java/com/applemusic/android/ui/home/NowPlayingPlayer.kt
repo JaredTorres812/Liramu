@@ -618,23 +618,22 @@ fun ExpandedNowPlayingScreen(
     LaunchedEffect(item.id, item.catalogId) {
         songAudioTraits = loadAudioTraits(item)
     }
-    val effectiveAudioBadge = remember(playback.audioVariantBadge, playback.usingWebPlayback, songAudioTraits, playback.atmosMode, playback.dolbyCapabilities) {
-        when {
-            !playback.audioVariantBadge.isNullOrBlank() -> playback.audioVariantBadge
-            !playback.usingWebPlayback &&
-                playback.atmosMode != AtmosPreferenceMode.OFF &&
-                (playback.dolbyCapabilities.isDolbyAtmosSupported || playback.atmosMode == AtmosPreferenceMode.ALWAYS_ON) &&
-                songAudioTraits.any { it.contains("Atmos", ignoreCase = true) || it.contains("espacial", ignoreCase = true) } ->
-                "Dolby Atmos"
-            else -> null
+    val effectiveAudioBadge = remember(playback.audioVariantBadge) {
+        playback.audioVariantBadge
+            ?.takeIf { it.isNotBlank() && !it.contains("Atmos", ignoreCase = true) }
+    }
+
+    LaunchedEffect(isRadioStream, isLiveBroadcast) {
+        if ((isRadioStream || isLiveBroadcast) && centerMode == NowPlayingCenterMode.LYRICS) {
+            centerMode = NowPlayingCenterMode.ARTWORK
         }
     }
 
     var lyricsData by remember(item.id, item.catalogId, item.title, item.subtitle) { mutableStateOf<SongLyrics?>(null) }
     var lyricsLoading by remember(item.id, item.catalogId, item.title, item.subtitle) { mutableStateOf(false) }
     var lyricsAttempted by remember(item.id, item.catalogId, item.title, item.subtitle) { mutableStateOf(false) }
-    LaunchedEffect(item.id, item.catalogId, item.title, item.subtitle, lyricsActive) {
-        if (lyricsActive && !lyricsAttempted) {
+    LaunchedEffect(item.id, item.catalogId, item.title, item.subtitle, lyricsActive, isRadioStream, isLiveBroadcast) {
+        if (lyricsActive && !lyricsAttempted && !isRadioStream && !isLiveBroadcast) {
             lyricsLoading = true
             lyricsData = loadLyrics(item)
             lyricsAttempted = true
@@ -1526,7 +1525,7 @@ fun ExpandedNowPlayingScreen(
                     }
                 }
 
-                if (!isVideoContent && !isLiveBroadcast) {
+                if (!isVideoContent && !isLiveBroadcast && !isRadioStream) {
                     Surface(
                         shape = midDockShape,
                         color = if (lyricsActive) skipBg else dockBg,
@@ -2134,62 +2133,6 @@ fun ExpandedNowPlayingScreen(
                             }
                         }
 
-                        Surface(
-                            shape = RoundedCornerShape(26.dp),
-                            color = sheetCardBg,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.SurroundSound,
-                                        contentDescription = null,
-                                        tint = titleTint,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = "Dolby Atmos",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    AtmosPreferenceMode.entries.forEach { modeOption ->
-                                        val selected = playback.atmosMode == modeOption
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = if (selected) skipBg else Color(0xFF282A25),
-                                            contentColor = if (selected) skipFg else Color.White,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(38.dp)
-                                                .clip(CircleShape)
-                                                .clickable { onSetAtmosMode(modeOption) }
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    text = modeOption.label,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
 
                     // Selector inferior: CONTROLS | DEVICES (igual que la captura)

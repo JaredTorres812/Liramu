@@ -66,7 +66,7 @@ data class PlaybackUiState(
     val videoPlaybackNonce: Long = 0L,
     val audioVariantBadge: String? = null,
     val dolbyCapabilities: DeviceDolbyCapabilities = DeviceDolbyCapabilities(),
-    val atmosMode: AtmosPreferenceMode = AtmosPreferenceMode.AUTOMATIC,
+    val atmosMode: AtmosPreferenceMode = AtmosPreferenceMode.OFF,
     val crossfadeSeconds: Int = 0,
     val autoMixEnabled: Boolean = false,
     val isTransitioning: Boolean = false,
@@ -408,9 +408,7 @@ class AppleMusicPlayerManager(
     }
 
     init {
-        val savedAtmos = audioPrefs.getString(KEY_ATMOS_MODE, AtmosPreferenceMode.AUTOMATIC.name)
-            ?.let { name -> runCatching { AtmosPreferenceMode.valueOf(name) }.getOrNull() }
-            ?: AtmosPreferenceMode.AUTOMATIC
+        val savedAtmos = AtmosPreferenceMode.OFF
         val caps = AudioSpatialCapabilities.inspectDeviceCapabilities(appContext)
         AudioSpatialCapabilities.applyNativePreferences(appContext, savedAtmos, caps)
         _state.update {
@@ -925,6 +923,12 @@ class AppleMusicPlayerManager(
     }
 
     private fun tryPlayViaAtmosExoEngine(request: PlayRequest): Boolean {
+        // Dolby Atmos desactivado por ahora
+        return false
+    }
+
+    @Suppress("UNUSED_PARAMETER")
+    private fun unusedTryPlayViaAtmosExoEngine(request: PlayRequest): Boolean {
         val st = _state.value
         val creds = tokenManager.getCredentials()
         val atmosEnabled = st.atmosMode != AtmosPreferenceMode.OFF &&
@@ -1024,6 +1028,12 @@ class AppleMusicPlayerManager(
      * resolución completa solo de las primeras [fullResolveCount].
      */
     fun prefetchAtmosTracks(items: List<HomeItem>, fullResolveCount: Int = 12, warmCount: Int = 2) {
+        // Dolby Atmos desactivado por ahora
+        return
+    }
+
+    @Suppress("UNUSED_PARAMETER")
+    private fun unusedPrefetchAtmosTracks(items: List<HomeItem>, fullResolveCount: Int = 12, warmCount: Int = 2) {
         val st = _state.value
         val atmosEnabled = st.atmosMode != AtmosPreferenceMode.OFF &&
             (st.dolbyCapabilities.isDolbyAtmosSupported || st.atmosMode == AtmosPreferenceMode.ALWAYS_ON)
