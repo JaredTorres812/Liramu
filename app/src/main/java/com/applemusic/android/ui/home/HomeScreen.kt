@@ -3,9 +3,18 @@ package com.applemusic.android.ui.home
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -278,73 +287,148 @@ internal fun MediaNavigationDialogs(
     loadSocialProfile: suspend (String) -> SocialProfileDetail? = { null },
     loadEditorialSubpage: suspend (HomeItem) -> List<HomeSection> = { emptyList() }
 ) {
-    val stack = nav.pageStack
-    if (stack.isEmpty()) return
+    val activeStack = nav.pageStack
+    var renderedEntries by remember { mutableStateOf(activeStack) }
+
+    androidx.compose.runtime.LaunchedEffect(activeStack) {
+        val activeKeys = activeStack.map { it.key }.toSet()
+        // Mantener temporalmente las páginas que salen para que terminen su animación de cierre.
+        val merged = buildList {
+            renderedEntries.forEach { old ->
+                if (old.key in activeKeys) add(old)
+            }
+            activeStack.forEach { fresh ->
+                if (none { it.key == fresh.key }) add(fresh)
+            }
+            renderedEntries.forEach { exiting ->
+                if (exiting.key !in activeKeys && none { it.key == exiting.key }) add(exiting)
+            }
+        }
+        renderedEntries = merged
+        if (merged.size > activeStack.size) {
+            kotlinx.coroutines.delay(250L)
+            renderedEntries = nav.pageStack
+        }
+    }
+
+    if (renderedEntries.isEmpty()) return
+    val activeKeys = activeStack.map { it.key }.toSet()
+    val topActiveKey = activeStack.lastOrNull()?.key
+
     Box(modifier = Modifier.fillMaxSize()) {
-        stack.forEachIndexed { index, entry ->
-            val isTop = index == stack.lastIndex
+        renderedEntries.forEach { entry ->
+            val isActive = entry.key in activeKeys
+            val isTop = isActive && entry.key == topActiveKey
+            val isCovered = isActive && !isTop
+
             androidx.compose.runtime.key(entry.key) {
-                androidx.compose.runtime.CompositionLocalProvider(LocalIsTopNavPage provides isTop) {
-                    when (entry) {
-                        is MediaNavEntry.EditorialSubpage -> {
-                            EditorialBrowseDialog(
-                                seed = entry.seed,
-                                loadSubpage = loadEditorialSubpage,
-                                onDismiss = nav::pop,
-                                onSeeAllClick = { sec -> nav.activeDetailSection = sec },
-                                onItemClick = { next -> nav.routeItem(next) },
-                                onFriendBadgeClick = nav::openFriendBadge
-                            )
-                        }
+                val visibleState = remember {
+                    MutableTransitionState(false).apply { targetState = true }
+                }
+                androidx.compose.runtime.LaunchedEffect(isActive) {
+                    visibleState.targetState = isActive
+                }
+                val depthScale by animateFloatAsState(
+                    targetValue = if (isCovered) 0.965f else 1f,
+                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                    label = "page_depth_scale"
+                )
+                val depthAlpha by animateFloatAsState(
+                    targetValue = if (isCovered) 0.72f else 1f,
+                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                    label = "page_depth_alpha"
+                )
 
-                        is MediaNavEntry.SectionDetail -> {
-                            SectionDetailDialog(
-                                section = entry.section,
-                                loadFullSection = loadFullSection,
-                                onDismiss = nav::pop,
-                                onItemClick = { item -> nav.routeItem(item) },
-                                onPlayClick = { item, shuffle -> onPlayItem(item, item, 0, shuffle) },
-                                onFriendBadgeClick = nav::openFriendBadge
-                            )
+                AnimatedVisibility(
+                    visibleState = visibleState,
+                    enter = slideInHorizontally(
+                        animationSpec = tween(durationMillis = 270, easing = FastOutSlowInEasing),
+                        initialOffsetX = { fullWidth -> (fullWidth * 0.14f).toInt() }
+                    ) + scaleIn(
+                        animationSpec = tween(durationMillis = 270, easing = FastOutSlowInEasing),
+                        initialScale = 0.96f
+                    ) + fadeIn(
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                    ),
+                    exit = slideOutHorizontally(
+                        animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
+                        targetOffsetX = { fullWidth -> (fullWidth * 0.14f).toInt() }
+                    ) + scaleOut(
+                        animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
+                        targetScale = 0.96f
+                    ) + fadeOut(
+                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                    ),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = depthScale
+                            scaleY = depthScale
+                            alpha = depthAlpha
                         }
+                ) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalIsTopNavPage provides isTop) {
+                        when (entry) {
+                            is MediaNavEntry.EditorialSubpage -> {
+                                EditorialBrowseDialog(
+                                    seed = entry.seed,
+                                    loadSubpage = loadEditorialSubpage,
+                                    onDismiss = nav::pop,
+                                    onSeeAllClick = { sec -> nav.activeDetailSection = sec },
+                                    onItemClick = { next -> nav.routeItem(next) },
+                                    onFriendBadgeClick = nav::openFriendBadge
+                                )
+                            }
 
-                        is MediaNavEntry.Collection -> {
-                            AlbumDetailDialog(
-                                seed = entry.seed,
-                                loadDetail = loadMediaDetail,
-                                onDismiss = nav::pop,
-                                onPlay = onPlayItem,
-                                onNavigateItem = { next -> nav.routeItem(next) },
-                                onOpenReplay = { nav.showReplayDialog = true }
-                            )
-                        }
+                            is MediaNavEntry.SectionDetail -> {
+                                SectionDetailDialog(
+                                    section = entry.section,
+                                    loadFullSection = loadFullSection,
+                                    onDismiss = nav::pop,
+                                    onItemClick = { item -> nav.routeItem(item) },
+                                    onPlayClick = { item, shuffle -> onPlayItem(item, item, 0, shuffle) },
+                                    onFriendBadgeClick = nav::openFriendBadge
+                                )
+                            }
 
-                        is MediaNavEntry.Artist -> {
-                            ArtistDetailDialog(
-                                seed = entry.seed,
-                                loadArtist = loadArtist,
-                                onDismiss = nav::pop,
-                                onNavigateItem = { next -> nav.routeItem(next) },
-                                onPlay = { item -> onPlayItem(item, null, 0, false) }
-                            )
-                        }
+                            is MediaNavEntry.Collection -> {
+                                AlbumDetailDialog(
+                                    seed = entry.seed,
+                                    loadDetail = loadMediaDetail,
+                                    onDismiss = nav::pop,
+                                    onPlay = onPlayItem,
+                                    onNavigateItem = { next -> nav.routeItem(next) },
+                                    onOpenReplay = { nav.showReplayDialog = true }
+                                )
+                            }
 
-                        is MediaNavEntry.SocialProfile -> {
-                            SocialProfileDialog(
-                                seed = entry.seed,
-                                loadProfile = loadSocialProfile,
-                                onDismiss = nav::pop,
-                                onNavigateItem = { next -> nav.routeItem(next) }
-                            )
-                        }
+                            is MediaNavEntry.Artist -> {
+                                ArtistDetailDialog(
+                                    seed = entry.seed,
+                                    loadArtist = loadArtist,
+                                    onDismiss = nav::pop,
+                                    onNavigateItem = { next -> nav.routeItem(next) },
+                                    onPlay = { item -> onPlayItem(item, null, 0, false) }
+                                )
+                            }
 
-                        is MediaNavEntry.Replay -> {
-                            ReplayDetailDialog(
-                                loadReplay = loadReplay,
-                                onDismiss = nav::pop,
-                                onNavigateItem = { next -> nav.routeItem(next) },
-                                onPlay = { item -> onPlayItem(item, null, 0, false) }
-                            )
+                            is MediaNavEntry.SocialProfile -> {
+                                SocialProfileDialog(
+                                    seed = entry.seed,
+                                    loadProfile = loadSocialProfile,
+                                    onDismiss = nav::pop,
+                                    onNavigateItem = { next -> nav.routeItem(next) }
+                                )
+                            }
+
+                            is MediaNavEntry.Replay -> {
+                                ReplayDetailDialog(
+                                    loadReplay = loadReplay,
+                                    onDismiss = nav::pop,
+                                    onNavigateItem = { next -> nav.routeItem(next) },
+                                    onPlay = { item -> onPlayItem(item, null, 0, false) }
+                                )
+                            }
                         }
                     }
                 }
