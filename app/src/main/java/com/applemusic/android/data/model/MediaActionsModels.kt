@@ -218,6 +218,7 @@ object TtmlLyricsParser {
         val songwriters = mutableListOf<String>()
         val transliterationByKey = mutableMapOf<String, String>()
         val transliterationWordsByKey = mutableMapOf<String, List<LyricWord>>()
+        val transliterationIsLatnByKey = mutableMapOf<String, Boolean>()
         val translationByKey = mutableMapOf<String, String>()
         val swNodes = doc.getElementsByTagName("*")
         for (i in 0 until swNodes.length) {
@@ -227,44 +228,67 @@ object TtmlLyricsParser {
                 val txt = el.textContent?.trim().orEmpty()
                 if (txt.isNotEmpty() && txt !in songwriters) songwriters += txt
             } else if (local == "transliteration") {
+                val trLang = el.attrAny("xml:lang", "lang").orEmpty()
+                val isLatn = trLang.contains("latn", ignoreCase = true)
                 val textNodes = el.getElementsByTagName("*")
                 for (j in 0 until textNodes.length) {
                     val tEl = textNodes.item(j) as? Element ?: continue
                     if (!tEl.tagName.substringAfter(':').equals("text", ignoreCase = true)) continue
                     val forKey = tEl.attrAny("for")?.trim().orEmpty()
-                    if (forKey.isEmpty() || transliterationByKey.containsKey(forKey)) continue
-                    val rom = tEl.textContent?.replace(Regex("[\\r\\n\\t]+"), " ")?.replace(Regex(" {2,}"), " ")?.trim().orEmpty()
-                    if (rom.isNotEmpty()) {
-                        transliterationByKey[forKey] = rom
-                        // Parsear sílabas sincronizadas (<span begin="..." end="...">) dentro de <transliteration><text>
-                        val romWords = mutableListOf<LyricWord>()
-                        val childNodes = tEl.childNodes
-                        var pendingSpace = false
-                        for (k in 0 until childNodes.length) {
-                            val cn = childNodes.item(k)
-                            when (cn.nodeType) {
-                                Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> {
-                                    if ((cn.nodeValue ?: "").isBlank() && romWords.isNotEmpty()) pendingSpace = true
+                    if (forKey.isEmpty()) continue
+                    if (transliterationByKey.containsKey(forKey) && (transliterationIsLatnByKey[forKey] == true || !isLatn)) continue
+
+                    val romTextBuilder = StringBuilder()
+                    val romWords = mutableListOf<LyricWord>()
+                    var pendingSpace = false
+
+                    fun walkTranslit(node: Node, inheritedStart: Long?, inheritedEnd: Long?) {
+                        when (node.nodeType) {
+                            Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> {
+                                val rawText = node.nodeValue ?: return
+                                if (rawText.isBlank()) {
+                                    if (romTextBuilder.isNotEmpty() && !romTextBuilder.endsWith(" ")) romTextBuilder.append(' ')
+                                    if (romWords.isNotEmpty()) pendingSpace = true
+                                    return
                                 }
-                                Node.ELEMENT_NODE -> {
-                                    val sp = cn as Element
-                                    val spStart = sp.attrAny("begin")?.let { parseTimeMs(it, tickRate, frameRate) }
-                                    val spEnd = sp.attrAny("end")?.let { parseTimeMs(it, tickRate, frameRate) }
-                                    val spText = sp.textContent?.replace(Regex("[\\r\\n\\t]+"), " ").orEmpty()
-                                    if (spStart != null && spText.isNotBlank()) {
-                                        val prefix = if (pendingSpace && !spText.startsWith(" ")) " " else ""
-                                        pendingSpace = false
-                                        romWords += LyricWord(
-                                            startMs = spStart,
-                                            endMs = (spEnd ?: (spStart + 350L)).coerceAtLeast(spStart + 40L),
-                                            text = prefix + spText
-                                        )
-                                    }
+                                val collapsed = rawText.replace(Regex("[\\r\\n\\t]+"), " ").replace(Regex(" {2,}"), " ")
+                                romTextBuilder.append(collapsed)
+                                if (inheritedStart != null && collapsed.isNotBlank()) {
+                                    val prefix = if (pendingSpace && !collapsed.startsWith(" ")) " " else ""
+                                    pendingSpace = false
+                                    romWords += LyricWord(
+                                        startMs = inheritedStart,
+                                        endMs = (inheritedEnd ?: (inheritedStart + 350L)).coerceAtLeast(inheritedStart + 40L),
+                                        text = prefix + collapsed
+                                    )
+                                }
+                            }
+                            Node.ELEMENT_NODE -> {
+                                val sp = node as Element
+                                val role = sp.attrAny("ttm:role", "role")?.lowercase().orEmpty()
+                                if (role == "x-bg") return
+                                val spStart = sp.attrAny("begin")?.let { parseTimeMs(it, tickRate, frameRate) } ?: inheritedStart
+                                val spEnd = sp.attrAny("end")?.let { parseTimeMs(it, tickRate, frameRate) } ?: inheritedEnd
+                                val children = sp.childNodes
+                                for (k in 0 until children.length) {
+                                    walkTranslit(children.item(k), spStart, spEnd)
                                 }
                             }
                         }
+                    }
+
+                    val childNodes = tEl.childNodes
+                    for (k in 0 until childNodes.length) {
+                        walkTranslit(childNodes.item(k), null, null)
+                    }
+                    val rom = romTextBuilder.toString().replace(Regex(" {2,}"), " ").trim()
+                    if (rom.isNotEmpty()) {
+                        transliterationByKey[forKey] = rom
+                        transliterationIsLatnByKey[forKey] = isLatn
                         if (romWords.isNotEmpty()) {
                             transliterationWordsByKey[forKey] = romWords
+                        } else {
+                            transliterationWordsByKey.remove(forKey)
                         }
                     }
                 }
@@ -470,8 +494,30 @@ object TtmlLyricsParser {
         val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
         fun extractTtmlFromAttrs(attrs: JsonObject?): String? {
             if (attrs == null) return null
-            attrs["ttmlLocalizations"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
-            attrs["ttml"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+            val loc = attrs["ttmlLocalizations"]
+            when (loc) {
+                is JsonPrimitive -> loc.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+                is JsonObject -> {
+                    loc.values.firstNotNullOfOrNull { v ->
+                        when (v) {
+                            is JsonPrimitive -> v.contentOrNull?.takeIf { it.isNotBlank() }
+                            is JsonObject -> (v["ttml"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                            else -> null
+                        }
+                    }?.let { return it }
+                }
+                is JsonArray -> {
+                    loc.firstNotNullOfOrNull { v ->
+                        when (v) {
+                            is JsonPrimitive -> v.contentOrNull?.takeIf { it.isNotBlank() }
+                            is JsonObject -> (v["ttml"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                            else -> null
+                        }
+                    }?.let { return it }
+                }
+                else -> Unit
+            }
+            (attrs["ttml"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
             return null
         }
 

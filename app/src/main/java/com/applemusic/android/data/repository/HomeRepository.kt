@@ -2131,7 +2131,7 @@ class HomeRepository(
         val sf = creds.storefront.ifBlank { DEFAULT_STOREFRONT }
         val localeTag = locale()
         val songId = resolveCatalogSongId(item) ?: return null
-        val cacheKey = "lyrics_v2_${sf}_$songId"
+        val cacheKey = "lyrics_v3_${sf}_${localeTag}_$songId"
         lyricsCache[cacheKey]?.let { return it }
         readDiskCache(cacheKey, LYRICS_CACHE_TTL_MS)?.let { cached ->
             TtmlLyricsParser.parseLyricsResponse(songId, cached)?.let {
@@ -2140,8 +2140,15 @@ class HomeRepository(
             }
         }
 
+        val lyricsLocaleTag = localeTag.ifBlank { "en-US" }
         val syllableBody = runCatching {
-            ampApiService.getSyllableLyricsRaw(sf, songId, locale = localeTag).string()
+            ampApiService.getSyllableLyricsRaw(
+                storefront = sf,
+                songId = songId,
+                locale = localeTag,
+                lyricsLocale = lyricsLocaleTag,
+                script = "en-Latn"
+            ).string()
         }.getOrNull()
         syllableBody?.let { raw ->
             TtmlLyricsParser.parseLyricsResponse(songId, raw)?.let { parsed ->
@@ -2152,7 +2159,13 @@ class HomeRepository(
         }
 
         val standardBody = runCatching {
-            ampApiService.getLyricsRaw(sf, songId, locale = localeTag).string()
+            ampApiService.getLyricsRaw(
+                storefront = sf,
+                songId = songId,
+                locale = localeTag,
+                lyricsLocale = lyricsLocaleTag,
+                script = "en-Latn"
+            ).string()
         }.getOrNull()
         standardBody?.let { raw ->
             TtmlLyricsParser.parseLyricsResponse(songId, raw)?.let { parsed ->

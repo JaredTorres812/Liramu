@@ -621,16 +621,20 @@ interface AmpApiService {
     suspend fun getSyllableLyricsRaw(
         @Path("storefront") storefront: String,
         @Path("id") songId: String,
-        @Query("extend") extend: String = "ttmlLocalizations",
-        @Query("l") locale: String? = null
+        @Query("l") locale: String? = null,
+        @Query("l[lyrics]") lyricsLocale: String? = null,
+        @Query("l[script]") script: String = "en-Latn",
+        @Query("extend") extend: String = "ttmlLocalizations"
     ): ResponseBody
 
     @GET("v1/catalog/{storefront}/songs/{id}/lyrics")
     suspend fun getLyricsRaw(
         @Path("storefront") storefront: String,
         @Path("id") songId: String,
-        @Query("extend") extend: String = "ttmlLocalizations",
-        @Query("l") locale: String? = null
+        @Query("l") locale: String? = null,
+        @Query("l[lyrics]") lyricsLocale: String? = null,
+        @Query("l[script]") script: String = "en-Latn",
+        @Query("extend") extend: String = "ttmlLocalizations"
     ): ResponseBody
 
     @GET("v1/catalog/{storefront}/music-videos/{id}")
