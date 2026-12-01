@@ -3874,7 +3874,7 @@ private fun FullScreenQueuePage(
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                if (!isCurrent) {
+                                if (qItem.index > playback.queuePosition) {
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
@@ -3893,10 +3893,10 @@ private fun FullScreenQueuePage(
                                                     onDragEnd = {
                                                         val endListIdx = draggingListIdx
                                                         val originQ = dragOriginQueueIdx
-                                                        if (endListIdx != null && originQ >= 0 && playback.queueItems.isNotEmpty()) {
+                                                        if (endListIdx != null && originQ > playback.queuePosition && playback.queueItems.isNotEmpty()) {
                                                             val baseQ = playback.queueItems.first().index
                                                             val targetQ = baseQ + endListIdx
-                                                            if (targetQ != originQ && targetQ != playback.queuePosition) {
+                                                            if (targetQ != originQ && targetQ > playback.queuePosition) {
                                                                 onMoveQueueItem(originQ, targetQ)
                                                             }
                                                         }
@@ -3923,7 +3923,7 @@ private fun FullScreenQueuePage(
                                                         if (step != 0) {
                                                             val nextIdx = curIdx + step
                                                             if (nextIdx in localQueue.indices &&
-                                                                localQueue[nextIdx].index != playback.queuePosition
+                                                                localQueue[nextIdx].index > playback.queuePosition
                                                             ) {
                                                                 val mutable = localQueue.toMutableList()
                                                                 val moved = mutable.removeAt(curIdx)

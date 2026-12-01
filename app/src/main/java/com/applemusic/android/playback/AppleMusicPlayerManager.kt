@@ -1302,7 +1302,7 @@ class AppleMusicPlayerManager(
         if (fromQueueIndex == toQueueIndex || fromQueueIndex < 0 || toQueueIndex < 0) return
         val st = _state.value
         val curPos = st.queuePosition
-        if (fromQueueIndex == curPos || toQueueIndex == curPos) return
+        if (fromQueueIndex <= curPos || toQueueIndex <= curPos) return
         lastPreCueTrackKey = null
 
         // Actualización optimista inmediata en la UI para evitar parpadeos al soltar el arrastre.
@@ -1320,25 +1320,84 @@ class AppleMusicPlayerManager(
         if (usingWebEngine) {
             evalWebJs(
                 """
-                (function() {
+                (async function() {
                   try {
                     var mk = (window.__amGetMk ? window.__amGetMk() : MusicKit.getInstance());
                     if (!mk || !mk.queue) return;
-                    if (typeof mk.queue.move === 'function') {
-                      mk.queue.move($fromQueueIndex, $toQueueIndex);
-                    } else {
-                      var arr = Array.isArray(mk.queue._items)
-                        ? mk.queue._items
-                        : (Array.isArray(mk.queue.items) ? mk.queue.items : null);
-                      if (arr && $fromQueueIndex >= 0 && $fromQueueIndex < arr.length && $toQueueIndex >= 0 && $toQueueIndex < arr.length) {
-                        var moved = arr.splice($fromQueueIndex, 1)[0];
-                        arr.splice($toQueueIndex, 0, moved);
-                        if (typeof mk.queue._reindex === 'function') mk.queue._reindex();
-                      }
+                    window.__amQueueReordering = true;
+                    var items = Array.isArray(mk.queue.items) ? mk.queue.items : [];
+                    var pos = typeof mk.queue.position === 'number' ? mk.queue.position : mk.nowPlayingItemIndex;
+                    if ($fromQueueIndex <= pos || $toQueueIndex <= pos || $fromQueueIndex >= items.length || $toQueueIndex >= items.length) {
+                      window.__amQueueReordering = false;
+                      return;
                     }
+                    var targetItem = items[$fromQueueIndex];
+                    var targetId = targetItem ? String(targetItem.id || '') : '';
+                    var movedOk = false;
+
+                    // 1. Método directo si existe en esta build de MusicKit JS
+                    if (typeof mk.queue.move === 'function') {
+                      try {
+                        await mk.queue.move($fromQueueIndex, $toQueueIndex);
+                        var check1 = mk.queue.items && mk.queue.items[$toQueueIndex];
+                        if (check1 && String(check1.id || '') === targetId) movedOk = true;
+                      } catch (e) {}
+                    }
+
+                    // 2. Arreglo interno real de la cola (evitando copias de getter)
+                    if (!movedOk) {
+                      try {
+                        var keys = Object.keys(mk.queue);
+                        for (var k = 0; k < keys.length; k++) {
+                          var val = mk.queue[keys[k]];
+                          if (Array.isArray(val) && val.length === items.length && val[$fromQueueIndex] === targetItem) {
+                            var spliced = val.splice($fromQueueIndex, 1)[0];
+                            val.splice($toQueueIndex, 0, spliced);
+                            if (typeof mk.queue._reindex === 'function') mk.queue._reindex();
+                            var check2 = mk.queue.items && mk.queue.items[$toQueueIndex];
+                            if (check2 && String(check2.id || '') === targetId) { movedOk = true; break; }
+                          }
+                        }
+                      } catch (e) {}
+                    }
+
+                    // 3. API pública oficial de MusicKit JS v3: reconstruir las pistas siguientes sin cortar la canción actual
+                    if (!movedOk) {
+                      try {
+                        var upcoming = items.slice(pos + 1);
+                        var relFrom = $fromQueueIndex - (pos + 1);
+                        var relTo = $toQueueIndex - (pos + 1);
+                        if (relFrom >= 0 && relFrom < upcoming.length && relTo >= 0 && relTo < upcoming.length) {
+                          var mv = upcoming.splice(relFrom, 1)[0];
+                          upcoming.splice(relTo, 0, mv);
+                          var newIds = [];
+                          for (var i = 0; i < upcoming.length; i++) {
+                            var u = upcoming[i];
+                            if (!u) continue;
+                            var pp = (u.attributes && u.attributes.playParams) ? u.attributes.playParams : {};
+                            var uid = pp.catalogId || pp.id || u.id;
+                            if (uid) newIds.push(String(uid));
+                          }
+                          if (newIds.length > 0 && typeof mk.queue.remove === 'function') {
+                            for (var r = mk.queue.items.length - 1; r > pos; r--) {
+                              try { await mk.queue.remove(r); } catch (er) {}
+                            }
+                            if (typeof mk.playLater === 'function') {
+                              await mk.playLater({ songs: newIds });
+                            } else if (typeof mk.queue.append === 'function') {
+                              await mk.queue.append({ songs: newIds });
+                            }
+                          }
+                        }
+                      } catch (e) {}
+                    }
+
                     window.__amCuedKey = '';
+                    window.__amQueueReordering = false;
                     if (window.__amEmitQueue) window.__amEmitQueue();
-                  } catch (e) {}
+                  } catch (e) {
+                    window.__amQueueReordering = false;
+                  }
                 })();
                 """.trimIndent()
             )
@@ -2678,6 +2737,7 @@ class AppleMusicPlayerManager(
                 window.__amEnsureVideoStage(mk, false);
                 function serializeQueue() {
                   try {
+                    if (window.__amQueueReordering) return;
                     var mk = window.__amGetMk();
                     if (!mk) return;
                     var q = mk.queue;
