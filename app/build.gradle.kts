@@ -164,8 +164,6 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.exoplayer.hls)
     implementation(libs.androidx.media3.datasource.okhttp)
-    implementation(libs.play.services.cast.framework)
-    implementation(libs.androidx.mediarouter)
 
     testImplementation(libs.junit)
     debugImplementation(libs.androidx.ui.tooling)

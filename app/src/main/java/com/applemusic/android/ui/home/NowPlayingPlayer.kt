@@ -92,7 +92,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.zIndex
 import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
@@ -500,7 +499,6 @@ fun ExpandedNowPlayingScreen(
     }
     val (audioState, audioActions) = rememberAudioOutputController()
     val (refreshAudioDevices, selectAudioRoute) = audioActions
-    val castUi by com.applemusic.android.playback.cast.LiramuCastManager.state.collectAsState()
     // Álbum de la canción actual (para el título de arriba y abrir el álbum al tocarlo)
     var songAlbumId by remember(item.id) { mutableStateOf<String?>(null) }
     var songAlbumName by remember(item.id) { mutableStateOf<String?>(null) }
@@ -862,8 +860,8 @@ fun ExpandedNowPlayingScreen(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = if (castUi.isConnected) Icons.Rounded.CastConnected else audioState.kind.icon,
-                                contentDescription = castUi.connectedDeviceName ?: audioState.deviceName ?: "Conectar dispositivo",
+                                imageVector = audioState.kind.icon,
+                                contentDescription = audioState.deviceName ?: "Conectar dispositivo",
                                 modifier = Modifier.size(21.dp)
                             )
                         }
@@ -2035,8 +2033,6 @@ fun ExpandedNowPlayingScreen(
                             }
                         }
 
-                        // Chromecast / Google TV: portada (animada si existe) y letra en seguimiento en la TV
-                        CastDevicesSection(cardBg = sheetCardBg, titleTint = titleTint)
                     } else {
                         // Pestaña CONTROLS: solo control de volumen en vivo
                         Surface(
@@ -3308,7 +3304,7 @@ private fun LyricLineItem(
             LyricSweepText(
                 words = line.words,
                 positionProvider = positionProvider,
-                dimColor = Color.White.copy(alpha = 0.46f),
+                dimColor = Color.White.copy(alpha = 0.34f),
                 litColor = Color.White,
                 fontSize = 29.sp,
                 lineHeight = 37.sp,
@@ -3324,6 +3320,17 @@ private fun LyricLineItem(
                 letterSpacing = (-0.5).sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = Color.White,
+                style = if (isCurrent) {
+                    androidx.compose.ui.text.TextStyle(
+                        shadow = androidx.compose.ui.graphics.Shadow(
+                            color = Color.White.copy(alpha = 0.72f),
+                            offset = Offset.Zero,
+                            blurRadius = 24f
+                        )
+                    )
+                } else {
+                    androidx.compose.ui.text.TextStyle.Default
+                },
                 textAlign = textAlign,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -3336,7 +3343,7 @@ private fun LyricLineItem(
                 LyricSweepText(
                     words = romanizedWords,
                     positionProvider = positionProvider,
-                    dimColor = Color.White.copy(alpha = 0.42f),
+                    dimColor = Color.White.copy(alpha = 0.36f),
                     litColor = Color.White,
                     fontSize = 17.sp,
                     lineHeight = 23.sp,
@@ -3512,9 +3519,14 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLyricSweepOverl
 ) {
     val total = layout.layoutInput.text.length
     if (total == 0 || litChars <= 0f) return
-    val slack = featherPx * 2f
+    val slack = featherPx * 2.2f
+    val glowShadow = androidx.compose.ui.graphics.Shadow(
+        color = litColor.copy(alpha = (litColor.alpha * 0.78f).coerceIn(0f, 1f)),
+        offset = Offset.Zero,
+        blurRadius = (featherPx * 1.05f).coerceIn(14f, 36f)
+    )
     if (litChars >= total) {
-        drawText(layout, color = litColor)
+        drawText(layout, color = litColor, shadow = glowShadow)
         return
     }
     val charIndex = litChars.toInt().coerceIn(0, total - 1)
@@ -3522,8 +3534,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLyricSweepOverl
     val lineIndex = layout.getLineForOffset(charIndex)
 
     if (lineIndex > 0) {
-        clipRect(left = -slack, top = 0f, right = size.width + slack, bottom = layout.getLineBottom(lineIndex - 1)) {
-            drawText(layout, color = litColor)
+        clipRect(left = -slack, top = -slack, right = size.width + slack, bottom = layout.getLineBottom(lineIndex - 1)) {
+            drawText(layout, color = litColor, shadow = glowShadow)
         }
     }
 
@@ -3545,11 +3557,11 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLyricSweepOverl
     }
     clipRect(
         left = -slack,
-        top = layout.getLineTop(lineIndex),
+        top = layout.getLineTop(lineIndex) - slack * 0.35f,
         right = size.width + slack,
-        bottom = layout.getLineBottom(lineIndex)
+        bottom = layout.getLineBottom(lineIndex) + slack * 0.35f
     ) {
-        drawText(layout, brush = brush)
+        drawText(layout, brush = brush, shadow = glowShadow)
     }
 }
 

@@ -278,39 +278,26 @@ class AppleMusicPlayerManager(
                 val remaining = st.durationMs - estPos
                 val trackKey = "${st.switchKeyToken()}_${cur?.id.orEmpty()}"
                 val nativeCanNext = !usingWebEngine && (nativeController?.canSkipToNextItem() == true)
-                val hasNext = nativeCanNext || st.queuePosition in 0 until st.queueItems.lastIndex || st.autoplayEnabled
+                val hasNext = nativeCanNext || st.queuePosition in 0 until st.queueItems.lastIndex || st.autoplayEnabled || (usingWebEngine && st.queueItems.isEmpty())
                 val sleepAtEndOfThisTrack = sleepTimerEndOfTrackTrackId != null && sleepTimerEndOfTrackTrackId == cur?.id
-
-                // Pre-carga silenciosa en Deck B ~5s antes del punto de crossfade para mezcla sin latencia.
-                if (usingWebEngine && hasNext && !sleepAtEndOfThisTrack &&
-                    remaining in (fadeWindowMs + 1_200L)..(fadeWindowMs + 6_500L) &&
-                    lastPreCueTrackKey != trackKey
-                ) {
-                    val upcomingIds = buildUpcomingQueueIdsJson(st)
-                    if (upcomingIds != null) {
-                        lastPreCueTrackKey = trackKey
-                        evalWebJs("try{if(window.__amPreCueNext)window.__amPreCueNext($upcomingIds);}catch(e){}")
-                    }
-                }
 
                 if (hasNext && !sleepAtEndOfThisTrack && remaining in 350L..fadeWindowMs && lastAutoCrossfadeTrackKey != trackKey) {
                     lastAutoCrossfadeTrackKey = trackKey
                     if (usingWebEngine) {
-                        val overlapMs = remaining.coerceIn(1_000L, fadeWindowMs)
-                        val upcomingIds = buildUpcomingQueueIdsJson(st) ?: "[]"
+                        val overlapMs = remaining.coerceIn(1_200L, fadeWindowMs)
                         _state.update { it.copy(isTransitioning = true) }
                         evalWebJs(
                             """
                             (function() {
                               try {
                                 if (window.__amSpotifyCrossfade) {
-                                  window.__amSpotifyCrossfade($overlapMs, $upcomingIds);
+                                  window.__amSpotifyCrossfade($overlapMs);
                                 }
                               } catch (e) {}
                             })();
                             """.trimIndent()
                         )
-                        mainHandler.postDelayed({ _state.update { it.copy(isTransitioning = false) } }, overlapMs + 500L)
+                        mainHandler.postDelayed({ _state.update { it.copy(isTransitioning = false) } }, overlapMs + 600L)
                     } else if (nativeFader.canFade()) {
                         val usableMs = (remaining - 200L).coerceIn(700L, 12_000L)
                         val fadeOutMs = (usableMs * 0.62f).toLong().coerceIn(600L, 7_500L)
@@ -483,7 +470,7 @@ class AppleMusicPlayerManager(
             if (webPlayerView == null && tokenManager.getCredentials().hasWebSession) {
                 mainHandler.post { prewarmWebPlayer() }
             }
-            evalWebJs("try{window.__amCrossfadeMs=$fadeMs;window.__amAutoMix=$autoMixEnabled;if(window.__amEnsureDeckB)window.__amEnsureDeckB();}catch(e){}")
+            evalWebJs("try{window.__amCrossfadeMs=$fadeMs;window.__amAutoMix=$autoMixEnabled;}catch(e){}")
         } else {
             evalWebJs("try{window.__amCrossfadeMs=0;window.__amAutoMix=false;if(window.__amCancelCrossfade)window.__amCancelCrossfade();}catch(e){}")
         }
@@ -1458,7 +1445,41 @@ class AppleMusicPlayerManager(
         }
         if (usingWebEngine) {
             val sec = clamped / 1000.0
-            evalWebJs("try{if(window.__amCancelCrossfade)window.__amCancelCrossfade();var mk=(window.__amGetMk ? window.__amGetMk() : MusicKit.getInstance());if(mk){window.__amLastPosMs=$clamped;mk.seekToTime($sec);}}catch(e){}")
+            evalWebJs(
+                """
+                (async function() {
+                  try {
+                    window.__amSeekSeq = (window.__amSeekSeq || 0) + 1;
+                    var mySeek = window.__amSeekSeq;
+                    if (window.__amCancelCrossfade) window.__amCancelCrossfade();
+                    var mk = (window.__amGetMk ? window.__amGetMk() : MusicKit.getInstance());
+                    if (!mk) return;
+                    if (window.__amRestoreAudio) window.__amRestoreAudio(mk);
+                    window.__amLastPosMs = $clamped;
+                    window.__amLastProgressAt = Date.now();
+                    await mk.seekToTime($sec);
+                    if (mySeek !== window.__amSeekSeq) return;
+                    window.__amLastProgressAt = Date.now();
+                    if (!window.__amUserPaused) {
+                      setTimeout(function() {
+                        if (mySeek !== window.__amSeekSeq || window.__amUserPaused) return;
+                        try {
+                          if (window.__amRestoreAudio) window.__amRestoreAudio(mk);
+                          var els = document.querySelectorAll('audio,video');
+                          var anyPaused = false;
+                          for (var i = 0; i < els.length; i++) {
+                            if (els[i].src && els[i].paused) anyPaused = true;
+                          }
+                          if (!mk.isPlaying || anyPaused) {
+                            mk.play().catch(function(){});
+                          }
+                        } catch (e) {}
+                      }, 180);
+                    }
+                  } catch (e) {}
+                })();
+                """.trimIndent()
+            )
             return
         }
         nativeController?.let {
@@ -2942,133 +2963,116 @@ class AppleMusicPlayerManager(
                     (iDoc.head || iDoc.documentElement).appendChild(sc);
                   } catch (e) { window.__amDeckBLoading = false; }
                 };
-                window.__amPreCueNext = function(nextIds) {
+                window.__amApplyGain = function(mk, gain) {
+                  var g = Math.max(0.0, Math.min(1.0, Number(gain) || 0));
+                  try { if (mk) mk.volume = g; } catch (e) {}
                   try {
-                    if (!window.__amDeckB) window.__amEnsureDeckB();
-                    var inactive = window.__amGetInactiveMk();
-                    if (!inactive || !Array.isArray(nextIds) || nextIds.length === 0) return;
-                    var key = String(nextIds[0]);
-                    if (window.__amCuedKey === key) return;
-                    window.__amCuedKey = key;
-                    try { inactive.volume = 0.0; } catch (e) {}
-                    inactive.setQueue({ songs: nextIds, startPlaying: false }).then(function() {
-                      try { inactive.volume = 0.0; } catch (e) {}
-                      try { AMPlayerBridge.onDebug('[crossfade] Pre-cued ' + key); } catch (e) {}
-                    }).catch(function() {
-                      window.__amCuedKey = '';
-                    });
-                  } catch (e) {}
-                };
-                window.__amSpotifyCrossfade = async function(overlapMs, fallbackIds) {
-                  try {
-                    var outgoing = window.__amGetMk();
-                    if (!outgoing || !outgoing.isPlaying) return;
-                    var incoming = window.__amGetInactiveMk();
-                    var baseVol = (typeof outgoing.volume === 'number' && outgoing.volume > 0.05) ? outgoing.volume : 1.0;
-                    window.__amBaseVol = baseVol;
-                    if (!incoming) {
-                      window.__amEnsureDeckB();
-                    }
-                    if (incoming && Array.isArray(fallbackIds) && fallbackIds.length > 0) {
+                    var els = document.querySelectorAll('audio,video');
+                    for (var i = 0; i < els.length; i++) {
                       try {
-                        var targetKey = String(fallbackIds[0]);
-                        if (window.__amCuedKey !== targetKey) {
-                          try { incoming.volume = 0.0; } catch (e) {}
-                          await incoming.setQueue({ songs: fallbackIds, startPlaying: false });
-                          window.__amCuedKey = targetKey;
-                        }
-                        try { incoming.repeatMode = outgoing.repeatMode; } catch (e) {}
-                        try { incoming.shuffleMode = outgoing.shuffleMode; } catch (e) {}
-                        try { incoming.autoplayEnabled = outgoing.autoplayEnabled; } catch (e) {}
-                        try { incoming.volume = 0.0; } catch (e) {}
-                        await incoming.play();
-                        // ¡Mezcla simultánea real estilo Spotify! Ambas canciones suenan a la vez con curva equal-power.
-                        window.__amActiveMk = incoming;
-                        window.__amCuedKey = '';
-                        emit();
-                        serializeQueue();
-                        if (window.__amCrossfadeTimer) { clearInterval(window.__amCrossfadeTimer); window.__amCrossfadeTimer = null; }
-                        var startMs = Date.now();
-                        var totalMs = Math.max(900, overlapMs || 4000);
-                        window.__amCrossfadeTimer = setInterval(function() {
-                          var t = Math.min(1, (Date.now() - startMs) / totalMs);
-                          var outGain = Math.cos(t * Math.PI * 0.5);
-                          var inGain = Math.sin(t * Math.PI * 0.5);
-                          try { outgoing.volume = Math.max(0.0, baseVol * outGain); } catch (e) {}
-                          try { incoming.volume = Math.min(baseVol, baseVol * inGain); } catch (e) {}
-                          if (t >= 1) {
-                            clearInterval(window.__amCrossfadeTimer);
-                            window.__amCrossfadeTimer = null;
-                            try { outgoing.pause(); } catch (e) {}
-                            try { outgoing.volume = baseVol; } catch (e) {}
-                            try { incoming.volume = baseVol; } catch (e) {}
-                          }
-                        }, 20);
-                        return;
-                      } catch (err) {
-                        try { AMPlayerBridge.onDebug('[crossfade] Dual-deck fallback: ' + err); } catch (e) {}
-                        window.__amActiveMk = outgoing;
-                        try { incoming.pause(); } catch (e) {}
-                        try { outgoing.volume = baseVol; } catch (e) {}
-                      }
+                        els[i].muted = false;
+                        els[i].volume = g;
+                      } catch (e2) {}
                     }
-                    // Respaldo suave si Deck B aún no estaba listo o si la cola vino de Autoplay sin IDs previos.
-                    var fOut = Math.max(600, Math.round((overlapMs || 3000) * 0.6));
-                    var fIn = Math.max(700, Math.round((overlapMs || 3000) * 0.45));
-                    if (window.__amFadeOut) await window.__amFadeOut(outgoing, fOut);
-                    await outgoing.skipToNextItem();
-                    var waited = 0;
-                    while (waited < 700 && (!outgoing.isPlaying || outgoing.currentPlaybackTime <= 0.05)) {
-                      await new Promise(function(r){ setTimeout(r, 50); });
-                      waited += 50;
-                    }
-                    if (window.__amFadeIn) window.__amFadeIn(outgoing, fIn);
                   } catch (e) {}
                 };
-                if ((window.__amCrossfadeMs || 0) > 0) {
-                  setTimeout(function() { if (window.__amEnsureDeckB) window.__amEnsureDeckB(); }, 900);
-                }
+                window.__amRestoreAudio = function(mk) {
+                  try {
+                    if (window.__amFadeTimer) { clearInterval(window.__amFadeTimer); window.__amFadeTimer = null; }
+                    if (window.__amCrossfadeTimer) { clearInterval(window.__amCrossfadeTimer); window.__amCrossfadeTimer = null; }
+                    window.__amCrossfading = false;
+                    var target = (typeof window.__amBaseVol === 'number' && window.__amBaseVol > 0.15) ? window.__amBaseVol : 1.0;
+                    window.__amApplyGain(mk || (window.__amGetMk ? window.__amGetMk() : null), target);
+                  } catch (e) {}
+                };
+                window.__amCancelCrossfade = function() {
+                  window.__amCrossfadeSeq = (window.__amCrossfadeSeq || 0) + 1;
+                  window.__amRestoreAudio(window.__amGetMk ? window.__amGetMk() : null);
+                };
+                window.__amPreCueNext = function() {};
                 window.__amFadeOut = function(mk, ms) {
                   return new Promise(function(resolve) {
                     try {
                       if (!mk) return resolve();
                       if (window.__amFadeTimer) { clearInterval(window.__amFadeTimer); window.__amFadeTimer = null; }
-                      var startVol = (typeof mk.volume === 'number' && mk.volume > 0.05) ? mk.volume : 1.0;
+                      var startVol = (typeof mk.volume === 'number' && mk.volume > 0.1) ? mk.volume : 1.0;
                       window.__amBaseVol = startVol;
-                      var steps = Math.max(4, Math.round((ms || 100) / 18));
-                      var step = 0;
+                      var totalMs = Math.max(120, ms || 1000);
+                      var startAt = Date.now();
                       window.__amFadeTimer = setInterval(function() {
-                        step++;
-                        var t = Math.min(1, step / steps);
+                        var t = Math.min(1, (Date.now() - startAt) / totalMs);
                         var eased = 0.5 * (1 - Math.cos(t * Math.PI));
-                        try { mk.volume = Math.max(0.01, startVol * (1 - eased)); } catch (e) {}
-                        if (step >= steps) {
+                        window.__amApplyGain(mk, startVol * (1 - eased));
+                        if (t >= 1) {
                           clearInterval(window.__amFadeTimer);
                           window.__amFadeTimer = null;
                           resolve();
                         }
-                      }, 18);
+                      }, 25);
                     } catch (e) { resolve(); }
                   });
                 };
                 window.__amFadeIn = function(mk, ms) {
+                  return new Promise(function(resolve) {
+                    try {
+                      if (!mk) return resolve();
+                      if (window.__amFadeTimer) { clearInterval(window.__amFadeTimer); window.__amFadeTimer = null; }
+                      var target = (typeof window.__amBaseVol === 'number' && window.__amBaseVol > 0.15) ? window.__amBaseVol : 1.0;
+                      var totalMs = Math.max(140, ms || 1000);
+                      var startAt = Date.now();
+                      window.__amApplyGain(mk, 0.02);
+                      window.__amFadeTimer = setInterval(function() {
+                        var t = Math.min(1, (Date.now() - startAt) / totalMs);
+                        var eased = 0.5 * (1 - Math.cos(t * Math.PI));
+                        window.__amApplyGain(mk, Math.max(0.02, target * eased));
+                        if (t >= 1) {
+                          clearInterval(window.__amFadeTimer);
+                          window.__amFadeTimer = null;
+                          window.__amApplyGain(mk, target);
+                          resolve();
+                        }
+                      }, 25);
+                    } catch (e) {
+                      window.__amRestoreAudio(mk);
+                      resolve();
+                    }
+                  });
+                };
+                window.__amSpotifyCrossfade = async function(overlapMs) {
+                  window.__amCrossfadeSeq = (window.__amCrossfadeSeq || 0) + 1;
+                  var mySeq = window.__amCrossfadeSeq;
+                  var mk = window.__amGetMk ? window.__amGetMk() : null;
+                  if (!mk || !mk.isPlaying) return;
+                  window.__amCrossfading = true;
                   try {
-                    if (!mk) return;
-                    if (window.__amFadeTimer) { clearInterval(window.__amFadeTimer); window.__amFadeTimer = null; }
-                    var target = (typeof window.__amBaseVol === 'number' && window.__amBaseVol > 0.05) ? window.__amBaseVol : 1.0;
-                    var steps = Math.max(4, Math.round((ms || 140) / 18));
-                    var step = 0;
-                    window.__amFadeTimer = setInterval(function() {
-                      step++;
-                      var t = Math.min(1, step / steps);
-                      var eased = 0.5 * (1 - Math.cos(t * Math.PI));
-                      try { mk.volume = Math.min(target, Math.max(0.02, target * eased)); } catch (e) {}
-                      if (step >= steps) {
-                        clearInterval(window.__amFadeTimer);
-                        window.__amFadeTimer = null;
-                      }
-                    }, 18);
-                  } catch (e) {}
+                    var total = Math.max(1200, Math.min(12000, overlapMs || 4000));
+                    var fOut = Math.max(700, Math.round(total * 0.55));
+                    var fIn = Math.max(700, Math.round(total * 0.45));
+                    await window.__amFadeOut(mk, fOut);
+                    if (mySeq !== window.__amCrossfadeSeq || window.__amUserPaused) {
+                      window.__amRestoreAudio(mk);
+                      return;
+                    }
+                    await mk.skipToNextItem();
+                    var waited = 0;
+                    while (waited < 900 && mySeq === window.__amCrossfadeSeq && (!mk.isPlaying || mk.currentPlaybackTime <= 0.02)) {
+                      await new Promise(function(r) { setTimeout(r, 50); });
+                      waited += 50;
+                    }
+                    if (mySeq !== window.__amCrossfadeSeq || window.__amUserPaused) {
+                      window.__amRestoreAudio(mk);
+                      return;
+                    }
+                    if (!mk.isPlaying) { try { await mk.play(); } catch (e) {} }
+                    await window.__amFadeIn(mk, fIn);
+                  } catch (e) {
+                    window.__amRestoreAudio(mk);
+                  } finally {
+                    window.__amCrossfading = false;
+                    if (mySeq === window.__amCrossfadeSeq) {
+                      window.__amRestoreAudio(mk);
+                    }
+                  }
                 };
                 try { if (typeof mk.autoplayEnabled === 'boolean' && !mk.autoplayEnabled) mk.autoplayEnabled = true; } catch (e) {}
                 try { mk.bitrate = 256; } catch (e) {}
@@ -3340,7 +3344,13 @@ class AppleMusicPlayerManager(
 
                 try {
                   mk.addEventListener('playbackStateDidChange', function() { if (window.__amGetMk() === window.__amDeckA) emit(); });
-                  mk.addEventListener('mediaItemDidChange', function() { if (window.__amGetMk() === window.__amDeckA) { emit(); serializeQueue(); } });
+                  mk.addEventListener('mediaItemDidChange', function() {
+                    if (window.__amGetMk() === window.__amDeckA) {
+                      if (!window.__amCrossfading && window.__amRestoreAudio) window.__amRestoreAudio(mk);
+                      emit();
+                      serializeQueue();
+                    }
+                  });
                   mk.addEventListener('playbackTimeDidChange', function() { if (window.__amGetMk() === window.__amDeckA) emitTime(); });
                   mk.addEventListener('queueItemsDidChange', function() { if (window.__amGetMk() === window.__amDeckA) serializeQueue(); });
                   mk.addEventListener('queuePositionDidChange', function() { if (window.__amGetMk() === window.__amDeckA) serializeQueue(); });
@@ -3348,8 +3358,8 @@ class AppleMusicPlayerManager(
                   mk.addEventListener('repeatModeDidChange', function() { if (window.__amGetMk() === window.__amDeckA) serializeQueue(); });
                   mk.addEventListener('shuffleModeDidChange', function() { if (window.__amGetMk() === window.__amDeckA) serializeQueue(); });
                 } catch (e) {}
-                setInterval(emit, 1000);
-                setInterval(emitTime, 250);
+                setInterval(emit, 2500);
+                setInterval(emitTime, 320);
                 // Vigilancia suave de cortes reales en WebView: no interrumpir buffering normal (state 8) y esperar 14 s antes de intervenir.
                 window.__amLastProgressAt = Date.now();
                 window.__amLastRecoverAt = 0;
