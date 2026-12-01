@@ -995,6 +995,21 @@ class AppleMusicPlayerManager(
             userToken = userToken,
             startPositionMs = startSeek
         )
+        // Precargar en segundo plano el manifiesto Atmos de la siguiente canción para que Siguiente sea instantáneo
+        val activeQueue = _state.value.queueItems
+        val nextItem = activeQueue.getOrNull(_state.value.queuePosition + 1)
+        val nextCatalogId = nextItem?.let { qi ->
+            qi.catalogId?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+                ?: qi.id.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+        }
+        if (nextCatalogId != null && nextCatalogId != catalogSongId) {
+            atmosExoEngine.prefetchCatalogSong(
+                catalogSongId = nextCatalogId,
+                storefront = sf,
+                developerToken = devToken,
+                userToken = userToken
+            )
+        }
         return true
     }
 
