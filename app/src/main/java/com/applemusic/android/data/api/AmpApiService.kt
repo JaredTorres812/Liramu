@@ -208,12 +208,10 @@ interface AmpApiService {
     suspend fun getSocialProfileRaw(
         @Path("storefront") storefront: String,
         @Path("id") profileId: String,
-        @Query("include") include: String = "shared-playlists,followers,following",
-        @Query("views") views: String = "followers,following,shared-playlists,recently-played",
+        @Query("include") include: String = "shared-playlists",
         @Query("art[url]") artUrl: String = "c,f",
         @Query("extend") extend: String = "topGenreNames",
-        @Query("l") locale: String? = null,
-        @Query("platform") platform: String = "web"
+        @Query("l") locale: String? = null
     ): ResponseBody
 
     @GET("v1/social/{storefront}/social-profiles/{id}/followers")
@@ -559,9 +557,6 @@ interface AmpApiService {
 
     @GET("v1/me/social/profile")
     suspend fun getMySocialProfileRaw(
-        @Query("include") include: String = "followers,following,shared-playlists",
-        @Query("views") views: String = "followers,following,shared-playlists",
-        @Query("extend") extend: String = "topGenreNames",
         @Query("art[url]") artUrl: String = "c,f",
         @Query("l") locale: String? = null,
         @Query("platform") platform: String = "web"

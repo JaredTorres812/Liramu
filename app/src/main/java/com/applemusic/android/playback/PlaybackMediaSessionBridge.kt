@@ -345,6 +345,13 @@ internal class PlaybackMediaSessionBridge(
         if (canNotify) {
             runCatching { notificationManager.notify(NOTIFICATION_ID, notification) }
         }
+        com.applemusic.android.widget.LiramuMusicWidgetProvider.updateAll(
+            context = context,
+            title = item.title,
+            subtitle = item.subtitle,
+            isPlaying = state.isPlaying,
+            artwork = cachedArtwork
+        )
     }
 
     private fun broadcastPendingIntent(action: String, requestCode: Int): PendingIntent =

@@ -1422,6 +1422,34 @@ class HomeRepository(
                 if (f1 != null) followers = f1.await()
                 if (f2 != null) following = f2.await()
             }
+            // Respaldo con amigos reales del badging-map si Apple Music Web restringe /following en token web.
+            if (following.isEmpty()) {
+                val cachedFriends = synchronized(cachedProfiles) { cachedProfiles.values.toList() }
+                val friendList = if (cachedFriends.isNotEmpty()) {
+                    cachedFriends
+                } else {
+                    val mapBody = runCatching { ampApiService.getSocialBadgingMapRaw().string() }.getOrNull()
+                    val ids = mapBody?.let { WebHomeParser.parseBadgingMap(it).values.flatten().distinct() }.orEmpty()
+                    if (ids.isNotEmpty()) {
+                        fetchSocialProfilesBatch(sf, ids.take(40), loc)
+                        synchronized(cachedProfiles) { cachedProfiles.values.toList() }
+                    } else emptyList()
+                }
+                if (friendList.isNotEmpty()) {
+                    following = friendList
+                        .filter { it.id != realId && it.id != "me" }
+                        .map { f ->
+                            HomeItem(
+                                id = f.id,
+                                type = "social-profiles",
+                                title = f.name,
+                                subtitle = f.handle?.takeIf { it.isNotBlank() }?.let { "@${it.removePrefix("@")}" }.orEmpty(),
+                                artworkUrl = f.avatarUrl
+                            )
+                        }
+                        .distinctBy { it.id }
+                }
+            }
             val recent = recentDef.await()
             val playlists = base.sharedPlaylists.ifEmpty { playlistsDef.await() }
             return@coroutineScope base.copy(
@@ -1436,6 +1464,9 @@ class HomeRepository(
                 ampApiService.getSocialProfileRaw(sf, profileId, locale = loc).string()
             }.onFailure { Log.w(TAG, "social profile error", it) }.getOrNull()
                 ?.let { SocialProfileDetail.parse(it) }
+                ?: runCatching {
+                    ampApiService.getSocialProfilesBatchRaw(sf, profileId, locale = loc).string()
+                }.getOrNull()?.let { SocialProfileDetail.parse(it) }
         }
         val followersDef = async {
             runCatching {
@@ -1447,7 +1478,16 @@ class HomeRepository(
                 ampApiService.getSocialProfileFollowingRaw(sf, profileId, locale = loc).string()
             }.getOrNull()?.let { SocialProfileDetail.parseProfileList(it) }.orEmpty()
         }
-        val base = profileDef.await() ?: return@coroutineScope null
+        val base = profileDef.await() ?: synchronized(cachedProfiles) { cachedProfiles[profileId] }?.let { cached ->
+            SocialProfileDetail(
+                id = cached.id,
+                name = cached.name,
+                handle = cached.handle,
+                avatarUrl = cached.avatarUrl,
+                topGenres = emptyList(),
+                sharedPlaylists = emptyList()
+            )
+        } ?: return@coroutineScope null
         base.copy(
             followers = base.followers.ifEmpty { followersDef.await() },
             following = base.following.ifEmpty { followingDef.await() }

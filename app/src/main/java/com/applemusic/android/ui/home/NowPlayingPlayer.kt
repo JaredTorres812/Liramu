@@ -478,7 +478,9 @@ fun ExpandedNowPlayingScreen(
     /** (albumId, nombre del álbum) de la canción, para el título de arriba y el acceso al álbum. */
     loadAlbumInfo: suspend (HomeItem) -> Pair<String?, String?> = { null to null },
     onOpenAlbum: (albumId: String, albumTitle: String, artworkUrl: String?) -> Unit = { _, _, _ -> },
-    onOpenPlaylist: (HomeItem) -> Unit = {}
+    onOpenPlaylist: (HomeItem) -> Unit = {},
+    loadListeningHistory: suspend () -> List<HomeItem> = { emptyList() },
+    onPlayHistoryItem: (HomeItem) -> Unit = {}
 ) {
     val item = playback.currentItem ?: return
     val context = LocalContext.current
@@ -2382,7 +2384,9 @@ fun ExpandedNowPlayingScreen(
                     } else {
                         onOpenMoreMenu(asHome)
                     }
-                }
+                },
+                loadListeningHistory = loadListeningHistory,
+                onPlayHistoryItem = onPlayHistoryItem
             )
         }
     }
@@ -3468,8 +3472,21 @@ private fun FullScreenQueuePage(
     onBack: () -> Unit,
     onToggleAutoplay: () -> Unit,
     onSkipToIndex: (Int) -> Unit,
-    onOpenTrackMenu: (com.applemusic.android.data.model.QueueTrackItem) -> Unit
+    onOpenTrackMenu: (com.applemusic.android.data.model.QueueTrackItem) -> Unit,
+    loadListeningHistory: suspend () -> List<HomeItem> = { emptyList() },
+    onPlayHistoryItem: (HomeItem) -> Unit = {}
 ) {
+    var showHistoryTab by remember { mutableStateOf(false) }
+    var historyItems by remember { mutableStateOf<List<HomeItem>>(emptyList()) }
+    var historyLoading by remember { mutableStateOf(false) }
+    LaunchedEffect(showHistoryTab) {
+        if (showHistoryTab && historyItems.isEmpty()) {
+            historyLoading = true
+            historyItems = runCatching { loadListeningHistory() }.getOrDefault(emptyList())
+            historyLoading = false
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -3534,20 +3551,21 @@ private fun FullScreenQueuePage(
                 }
 
                 Text(
-                    text = "Cola de reproducción",
+                    text = if (showHistoryTab) "Historial" else "Cola de reproducción",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White,
                     modifier = Modifier.weight(1f)
                 )
 
-                if (playback.queueItems.isNotEmpty()) {
+                val badgeCount = if (showHistoryTab) historyItems.size else playback.queueItems.size
+                if (badgeCount > 0) {
                     Surface(
                         shape = CircleShape,
                         color = tonalBg
                     ) {
                         Text(
-                            text = "${playback.queueItems.size}",
+                            text = "$badgeCount",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = titleTint,
@@ -3557,6 +3575,143 @@ private fun FullScreenQueuePage(
                 }
             }
 
+            // Selector estilo Apple Music: A continuación | Historial
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (!showHistoryTab) activeBg else tonalBg,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .clickable { showHistoryTab = false }
+                ) {
+                    Text(
+                        text = "A continuación",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (!showHistoryTab) activeFg else Color.White.copy(alpha = 0.85f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = if (showHistoryTab) activeBg else tonalBg,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .clickable { showHistoryTab = true }
+                ) {
+                    Text(
+                        text = "Historial",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (showHistoryTab) activeFg else Color.White.copy(alpha = 0.85f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    )
+                }
+            }
+
+            if (showHistoryTab) {
+                when {
+                    historyLoading -> Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = Color.White)
+                    }
+                    historyItems.isEmpty() -> Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Aún no hay canciones recientes en tu historial.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Color.White.copy(alpha = 0.72f),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                        )
+                    }
+                    else -> LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentPadding = PaddingValues(bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        itemsIndexed(
+                            items = historyItems,
+                            key = { idx, h -> "hist_${idx}_${h.id}" }
+                        ) { idx, hItem ->
+                            val rowShape = segmentedRowShape(
+                                isFirst = idx == 0,
+                                isLast = idx == historyItems.lastIndex
+                            )
+                            Surface(
+                                shape = rowShape,
+                                color = tonalBg,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(rowShape)
+                                    .clickable {
+                                        onPlayHistoryItem(hItem)
+                                        onBack()
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    ArtworkBox(
+                                        artworkUrl = hItem.artworkUrl,
+                                        fallbackColor = Color.White.copy(alpha = 0.14f),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = hItem.title,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (hItem.subtitle.isNotBlank()) {
+                                            Text(
+                                                text = hItem.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color.White.copy(alpha = 0.72f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = "Reproducir",
+                                        tint = Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
             // Tarjeta de Infinito / Reproducción automática
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -3687,6 +3842,7 @@ private fun FullScreenQueuePage(
                         }
                     }
                 }
+            }
             }
         }
     }

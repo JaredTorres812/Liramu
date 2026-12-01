@@ -47,12 +47,15 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -195,6 +198,18 @@ fun AlbumDetailDialog(
         )
     }
     var showCustomizeSheet by remember(seed.id) { mutableStateOf(false) }
+    var isReordering by remember(seed.id) { mutableStateOf(false) }
+    val orderPrefs = remember(context) {
+        context.applicationContext.getSharedPreferences("liramu_playlist_order", android.content.Context.MODE_PRIVATE)
+    }
+    var customTrackOrder by remember(seed.id) {
+        mutableStateOf(
+            orderPrefs.getString("order_${seed.id}", null)
+                ?.split(',')
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
+        )
+    }
     val rawCoverUrl = albumCustom?.customArtworkPath?.let { "file://$it" }
         ?: current?.artworkUrl?.takeIf { it.isNotBlank() }
         ?: seed.artworkUrl?.takeIf { it.isNotBlank() }
@@ -387,14 +402,22 @@ fun AlbumDetailDialog(
                             } else {
                                 seed
                             }
-                            val displayAlbum = remember(activeBase, removedTrackIds, albumCustom) {
+                            val displayAlbum = remember(activeBase, removedTrackIds, albumCustom, customTrackOrder, isUserOwnPlaylist) {
                                 val filtered = if (removedTrackIds.isEmpty()) activeBase
                                 else activeBase.copy(tracks = activeBase.tracks.filterNot { it.id in removedTrackIds })
-                                if (albumCustom == null) filtered
-                                else filtered.copy(
-                                    title = albumCustom.customTitle ?: filtered.title,
-                                    artworkUrl = albumCustom.customArtworkPath?.let { "file://$it" } ?: filtered.artworkUrl,
-                                    motionTallUrl = albumCustom.customMotionVideoPath ?: filtered.motionTallUrl
+                                val ordered = if (isUserOwnPlaylist && customTrackOrder.isNotEmpty()) {
+                                    val orderIndex = customTrackOrder.withIndex().associate { (i, id) -> id to i }
+                                    filtered.copy(
+                                        tracks = filtered.tracks.sortedWith(
+                                            compareBy<AlbumTrack> { orderIndex[it.id] ?: Int.MAX_VALUE }
+                                        )
+                                    )
+                                } else filtered
+                                if (albumCustom == null) ordered
+                                else ordered.copy(
+                                    title = albumCustom.customTitle ?: ordered.title,
+                                    artworkUrl = albumCustom.customArtworkPath?.let { "file://$it" } ?: ordered.artworkUrl,
+                                    motionTallUrl = albumCustom.customMotionVideoPath ?: ordered.motionTallUrl
                                 )
                             }
                             CollectionContent(
@@ -405,10 +428,20 @@ fun AlbumDetailDialog(
                                 listState = listState,
                                 topPadding = if (showTrackSearch) 4.dp else 0.dp,
                                 pageBg = pageBg,
-                                trackSort = if (isUserOwnPlaylist) trackSort else UserPlaylistSort.PLAYLIST_ORDER,
+                                trackSort = if (isUserOwnPlaylist && !isReordering) trackSort else UserPlaylistSort.PLAYLIST_ORDER,
                                 searchQuery = if (showTrackSearch) trackSearchQuery else "",
                                 inLibrary = inLibrary,
                                 isUserOwnPlaylist = isUserOwnPlaylist,
+                                isReordering = isUserOwnPlaylist && isReordering,
+                                onMoveTrack = { fromIdx, toIdx ->
+                                    val ids = displayAlbum.tracks.map { it.id }.toMutableList()
+                                    if (fromIdx in ids.indices && toIdx in ids.indices && fromIdx != toIdx) {
+                                        val moved = ids.removeAt(fromIdx)
+                                        ids.add(toIdx, moved)
+                                        customTrackOrder = ids
+                                        orderPrefs.edit().putString("order_${seed.id}", ids.joinToString(",")).apply()
+                                    }
+                                },
                                 hasPartialLibraryAlbum = hasPartialLibraryAlbum,
                                 showFullCatalogAlbum = showFullCatalogAlbum,
                                 libraryTrackCount = current.tracks.size,
@@ -575,11 +608,47 @@ fun AlbumDetailDialog(
                                                         } else null,
                                                         onClick = {
                                                             trackSort = option
+                                                            isReordering = false
                                                             showSortMenu = false
                                                         }
                                                     )
                                                 }
+                                                HorizontalDivider(
+                                                    color = onPageMuted.copy(alpha = 0.2f),
+                                                    modifier = Modifier.padding(vertical = 4.dp)
+                                                )
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = if (isReordering) "Terminar de reordenar" else "Reordenar canciones",
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = onPagePrimary
+                                                        )
+                                                    },
+                                                    trailingIcon = {
+                                                        Icon(
+                                                            imageVector = if (isReordering) Icons.Rounded.Check else Icons.Rounded.SwapVert,
+                                                            contentDescription = null,
+                                                            tint = onPagePrimary,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        isReordering = !isReordering
+                                                        if (isReordering) trackSort = UserPlaylistSort.PLAYLIST_ORDER
+                                                        showSortMenu = false
+                                                    }
+                                                )
                                             }
+                                        }
+                                    }
+                                    if (isUserOwnPlaylist && isReordering) {
+                                        IconButton(onClick = { isReordering = false }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "Guardar orden",
+                                                tint = onPagePrimary
+                                            )
                                         }
                                     }
 
@@ -674,6 +743,8 @@ private fun CollectionContent(
     searchQuery: String,
     inLibrary: Boolean,
     isUserOwnPlaylist: Boolean,
+    isReordering: Boolean = false,
+    onMoveTrack: (Int, Int) -> Unit = { _, _ -> },
     hasPartialLibraryAlbum: Boolean = false,
     showFullCatalogAlbum: Boolean = false,
     libraryTrackCount: Int = 0,
@@ -1334,7 +1405,12 @@ private fun CollectionContent(
                     artistIdHint = album.primaryArtistId,
                     playlistOwnerId = if (isUserOwnPlaylist) album.id else null,
                     onTrackRemoved = { onTrackRemoved(track.id) },
-                    onNavigateItem = onNavigateItem
+                    onNavigateItem = onNavigateItem,
+                    isReordering = isReordering,
+                    canMoveUp = displayIdx > 0,
+                    canMoveDown = displayIdx < indexedTracks.lastIndex,
+                    onMoveUp = { onMoveTrack(originalIndex, originalIndex - 1) },
+                    onMoveDown = { onMoveTrack(originalIndex, originalIndex + 1) }
                 ) {
                     if (track.isAvailable) {
                         onPlay(
@@ -1493,6 +1569,11 @@ private fun TrackCardRow(
     playlistOwnerId: String? = null,
     onTrackRemoved: (() -> Unit)? = null,
     onNavigateItem: (HomeItem) -> Unit,
+    isReordering: Boolean = false,
+    canMoveUp: Boolean = false,
+    canMoveDown: Boolean = false,
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val actionCtrl = LocalMediaActionController.current
@@ -1606,36 +1687,63 @@ private fun TrackCardRow(
 
             Spacer(Modifier.width(8.dp))
 
-            Text(
-                text = if (track.isAvailable) formatDuration(track.durationMillis) else "Próximamente",
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                color = onPageMuted
-            )
-
-            if (actionCtrl != null && track.isAvailable) {
+            if (isReordering) {
                 IconButton(
-                    onClick = {
-                        actionCtrl.onOpenMenu(
-                            MediaMenuRequest(
-                                item = trackItem,
-                                albumIdHint = albumIdHint,
-                                artistIdHint = artistIdHint,
-                                onNavigateItem = onNavigateItem,
-                                accentColor = baseCoverColor,
-                                playlistOwnerIdForRemoval = playlistOwnerId,
-                                onTrackRemovedFromPlaylist = onTrackRemoved
-                            )
-                        )
-                    },
+                    onClick = onMoveUp,
+                    enabled = canMoveUp,
                     modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "Más opciones",
-                        tint = onPagePrimary.copy(alpha = 0.78f),
-                        modifier = Modifier.size(19.dp)
+                        imageVector = Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = "Subir",
+                        tint = if (canMoveUp) onPagePrimary else onPageMuted.copy(alpha = 0.35f),
+                        modifier = Modifier.size(22.dp)
                     )
+                }
+                IconButton(
+                    onClick = onMoveDown,
+                    enabled = canMoveDown,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Bajar",
+                        tint = if (canMoveDown) onPagePrimary else onPageMuted.copy(alpha = 0.35f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            } else {
+                Text(
+                    text = if (track.isAvailable) formatDuration(track.durationMillis) else "Próximamente",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = onPageMuted
+                )
+
+                if (actionCtrl != null && track.isAvailable) {
+                    IconButton(
+                        onClick = {
+                            actionCtrl.onOpenMenu(
+                                MediaMenuRequest(
+                                    item = trackItem,
+                                    albumIdHint = albumIdHint,
+                                    artistIdHint = artistIdHint,
+                                    onNavigateItem = onNavigateItem,
+                                    accentColor = baseCoverColor,
+                                    playlistOwnerIdForRemoval = playlistOwnerId,
+                                    onTrackRemovedFromPlaylist = onTrackRemoved
+                                )
+                            )
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Más opciones",
+                            tint = onPagePrimary.copy(alpha = 0.78f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
         }
