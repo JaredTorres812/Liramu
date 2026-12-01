@@ -2131,7 +2131,7 @@ class HomeRepository(
         val sf = creds.storefront.ifBlank { DEFAULT_STOREFRONT }
         val localeTag = locale()
         val songId = resolveCatalogSongId(item) ?: return null
-        val cacheKey = "lyrics_${sf}_$songId"
+        val cacheKey = "lyrics_v2_${sf}_$songId"
         lyricsCache[cacheKey]?.let { return it }
         readDiskCache(cacheKey, LYRICS_CACHE_TTL_MS)?.let { cached ->
             TtmlLyricsParser.parseLyricsResponse(songId, cached)?.let {

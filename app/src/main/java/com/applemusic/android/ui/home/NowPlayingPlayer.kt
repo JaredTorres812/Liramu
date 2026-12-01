@@ -2675,11 +2675,11 @@ private fun FullScreenLyricsPage(
     val appStrings = LocalAppStrings.current
     val targetLangCode = appStrings.langCode
     var showTranslation by remember(item.id) { mutableStateOf(false) }
-    var showPronunciation by remember(item.id) { mutableStateOf(false) }
     val hasRomanization = remember(lyrics) {
         lyrics?.lines?.any { !it.romanization.isNullOrBlank() } == true ||
             lyrics?.lines?.any { line -> line.text.any { ch -> ch.code > 0x024F && Character.isLetter(ch) } } == true
     }
+    var showPronunciation by remember(item.id, hasRomanization) { mutableStateOf(hasRomanization) }
     val autoRomanizations = remember(lyrics, showPronunciation) {
         if (!showPronunciation || lyrics == null) {
             null
@@ -2690,8 +2690,18 @@ private fun FullScreenLyricsPage(
                 val tr = android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII")
                 lyrics.lines.map { l ->
                     if (l.text.any { ch -> ch.code > 0x024F && Character.isLetter(ch) }) {
-                        tr.transliterate(l.text).trim()
-                    } else ""
+                        val full = tr.transliterate(l.text).replace("-", " ").replace(Regex(" {2,}"), " ").trim()
+                        val timed = if (l.words.size > 1) {
+                            l.words.map { w ->
+                                val wRom = if (w.text.any { ch -> ch.code > 0x024F && Character.isLetter(ch) }) {
+                                    val leadingSpace = if (w.text.startsWith(" ")) " " else ""
+                                    leadingSpace + tr.transliterate(w.text.trim()).replace("-", " ").trim()
+                                } else w.text
+                                w.copy(text = wRom)
+                            }
+                        } else emptyList()
+                        full to timed
+                    } else "" to emptyList()
                 }
             }.getOrNull()
         } else null
@@ -3110,8 +3120,13 @@ private fun FullScreenLyricsPage(
                                 } else null
                                 val romanizedLine = if (showPronunciation) {
                                     line.romanization?.takeIf { it.isNotBlank() }
-                                        ?: autoRomanizations?.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                                        ?: autoRomanizations?.getOrNull(idx)?.first?.takeIf { it.isNotBlank() }
                                 } else null
+                                val romanizedWords = if (showPronunciation) {
+                                    line.romanizationWords.ifEmpty {
+                                        autoRomanizations?.getOrNull(idx)?.second.orEmpty()
+                                    }
+                                } else emptyList()
                                 LyricLineItem(
                                     idx = idx,
                                     line = line,
@@ -3122,6 +3137,7 @@ private fun FullScreenLyricsPage(
                                     isUserBrowsing = isUserBrowsing,
                                     translatedText = translatedLine,
                                     romanizedText = romanizedLine,
+                                    romanizedWords = romanizedWords,
                                     onSeekLine = { startMs ->
                                         isUserBrowsing = false
                                         onSeek(startMs)
@@ -3319,6 +3335,7 @@ private fun LyricLineItem(
     isUserBrowsing: Boolean,
     translatedText: String? = null,
     romanizedText: String? = null,
+    romanizedWords: List<com.applemusic.android.data.model.LyricWord> = emptyList(),
     onSeekLine: (Long) -> Unit
 ) {
     val isWithinLine by remember(line, synced) {
@@ -3400,18 +3417,32 @@ private fun LyricLineItem(
             )
         }
 
-        // Pronunciación / Romanización nativa de Apple Music (x-roman)
+        // Pronunciación / Romanización sincronizada sílaba por sílaba (estilo Apple Music)
         if (!romanizedText.isNullOrBlank() && !romanizedText.equals(line.text, ignoreCase = true)) {
             Spacer(Modifier.height(4.dp))
-            Text(
-                text = romanizedText,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color.White.copy(alpha = if (isCurrent) 0.78f else 0.54f),
-                textAlign = textAlign,
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (isCurrent && romanizedWords.isNotEmpty()) {
+                LyricSweepText(
+                    words = romanizedWords,
+                    positionProvider = positionProvider,
+                    dimColor = Color.White.copy(alpha = 0.42f),
+                    litColor = Color.White,
+                    fontSize = 17.sp,
+                    lineHeight = 23.sp,
+                    letterSpacing = (-0.1).sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = textAlign
+                )
+            } else {
+                Text(
+                    text = romanizedText,
+                    fontSize = 17.sp,
+                    lineHeight = 23.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White.copy(alpha = if (isCurrent) 0.90f else 0.56f),
+                    textAlign = textAlign,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
 
         // Traducción de la línea (cuando el usuario activa el botón Traducir)

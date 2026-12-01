@@ -46,7 +46,8 @@ data class LyricLine(
     val backgroundText: String? = null,
     val backgroundWords: List<LyricWord> = emptyList(),
     val translation: String? = null,
-    val romanization: String? = null
+    val romanization: String? = null,
+    val romanizationWords: List<LyricWord> = emptyList()
 )
 
 data class SongLyrics(
@@ -216,6 +217,7 @@ object TtmlLyricsParser {
 
         val songwriters = mutableListOf<String>()
         val transliterationByKey = mutableMapOf<String, String>()
+        val transliterationWordsByKey = mutableMapOf<String, List<LyricWord>>()
         val translationByKey = mutableMapOf<String, String>()
         val swNodes = doc.getElementsByTagName("*")
         for (i in 0 until swNodes.length) {
@@ -230,9 +232,40 @@ object TtmlLyricsParser {
                     val tEl = textNodes.item(j) as? Element ?: continue
                     if (!tEl.tagName.substringAfter(':').equals("text", ignoreCase = true)) continue
                     val forKey = tEl.attrAny("for")?.trim().orEmpty()
-                    val rom = tEl.textContent?.replace(Regex("[\\r\\n\\t]+"), " ")?.trim().orEmpty()
-                    if (forKey.isNotEmpty() && rom.isNotEmpty() && !transliterationByKey.containsKey(forKey)) {
+                    if (forKey.isEmpty() || transliterationByKey.containsKey(forKey)) continue
+                    val rom = tEl.textContent?.replace(Regex("[\\r\\n\\t]+"), " ")?.replace(Regex(" {2,}"), " ")?.trim().orEmpty()
+                    if (rom.isNotEmpty()) {
                         transliterationByKey[forKey] = rom
+                        // Parsear sílabas sincronizadas (<span begin="..." end="...">) dentro de <transliteration><text>
+                        val romWords = mutableListOf<LyricWord>()
+                        val childNodes = tEl.childNodes
+                        var pendingSpace = false
+                        for (k in 0 until childNodes.length) {
+                            val cn = childNodes.item(k)
+                            when (cn.nodeType) {
+                                Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> {
+                                    if ((cn.nodeValue ?: "").isBlank() && romWords.isNotEmpty()) pendingSpace = true
+                                }
+                                Node.ELEMENT_NODE -> {
+                                    val sp = cn as Element
+                                    val spStart = sp.attrAny("begin")?.let { parseTimeMs(it, tickRate, frameRate) }
+                                    val spEnd = sp.attrAny("end")?.let { parseTimeMs(it, tickRate, frameRate) }
+                                    val spText = sp.textContent?.replace(Regex("[\\r\\n\\t]+"), " ").orEmpty()
+                                    if (spStart != null && spText.isNotBlank()) {
+                                        val prefix = if (pendingSpace && !spText.startsWith(" ")) " " else ""
+                                        pendingSpace = false
+                                        romWords += LyricWord(
+                                            startMs = spStart,
+                                            endMs = (spEnd ?: (spStart + 350L)).coerceAtLeast(spStart + 40L),
+                                            text = prefix + spText
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (romWords.isNotEmpty()) {
+                            transliterationWordsByKey[forKey] = romWords
+                        }
                     }
                 }
             } else if (local == "translation") {
@@ -393,6 +426,7 @@ object TtmlLyricsParser {
             val pKey = el.attrAny("itunes:key", "key")?.trim().orEmpty()
             val finalTranslation = cleanTranslation ?: pKey.takeIf { it.isNotEmpty() }?.let { translationByKey[it] }
             val finalRomanization = cleanRomanization ?: pKey.takeIf { it.isNotEmpty() }?.let { transliterationByKey[it] }
+            val finalRomanizationWords = pKey.takeIf { it.isNotEmpty() }?.let { transliterationWordsByKey[it] }.orEmpty()
 
             val startMs = (rawPStart ?: effectiveWords.firstOrNull()?.startMs ?: effectiveBgWords.firstOrNull()?.startMs ?: 0L).coerceAtLeast(0L)
             val endMs = (rawPEnd ?: effectiveWords.lastOrNull()?.endMs ?: effectiveBgWords.lastOrNull()?.endMs ?: (startMs + 4000L)).coerceAtLeast(startMs)
@@ -407,7 +441,8 @@ object TtmlLyricsParser {
                 backgroundText = effectiveBgText,
                 backgroundWords = effectiveBgWords,
                 translation = finalTranslation,
-                romanization = finalRomanization
+                romanization = finalRomanization,
+                romanizationWords = finalRomanizationWords
             )
         }
 
@@ -430,13 +465,13 @@ object TtmlLyricsParser {
         return null
     }
 
-    /** Extrae `attributes.ttml` o `attributes.ttmlLocalizations` de una respuesta JSON de `/syllable-lyrics`, `/lyrics` o `?include=lyrics`. */
+    /** Extrae `attributes.ttmlLocalizations` (con transliteraciones/traducciones) o `attributes.ttml` de una respuesta de Apple Music. */
     fun parseLyricsResponse(songId: String, body: String): SongLyrics? {
         val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
         fun extractTtmlFromAttrs(attrs: JsonObject?): String? {
             if (attrs == null) return null
-            attrs["ttml"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
             attrs["ttmlLocalizations"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+            attrs["ttml"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
             return null
         }
 
