@@ -722,6 +722,7 @@ private fun AppleMusicApp(
                     onToggleAutoplay = homeViewModel::toggleAutoplay,
                     onCycleTransitionMode = homeViewModel::cycleAudioTransitionMode,
                     onSkipToQueueIndex = homeViewModel::skipToQueueIndex,
+                    onMoveQueueItem = homeViewModel::moveQueueItem,
                     onOpenMoreMenu = { targetItem -> menuRequest = MediaMenuRequest(item = targetItem) },
                     loadListeningHistory = homeViewModel::loadListeningHistory,
                     onPlayHistoryItem = { histItem -> homeViewModel.onPlayItem(histItem, null, 0, false) },

@@ -1297,6 +1297,68 @@ class AppleMusicPlayerManager(
         ctrl.skipToQueueItemWithId(qItem.playbackQueueId)
     }
 
+    /** Reordena una pista en la cola (drag & drop desde la cola de reproducción). */
+    fun moveQueueItem(fromQueueIndex: Int, toQueueIndex: Int) {
+        if (fromQueueIndex == toQueueIndex || fromQueueIndex < 0 || toQueueIndex < 0) return
+        val st = _state.value
+        val curPos = st.queuePosition
+        if (fromQueueIndex == curPos || toQueueIndex == curPos) return
+        lastPreCueTrackKey = null
+
+        // Actualización optimista inmediata en la UI para evitar parpadeos al soltar el arrastre.
+        val currentList = st.queueItems.toMutableList()
+        val fromPosInList = currentList.indexOfFirst { it.index == fromQueueIndex }
+        val toPosInList = currentList.indexOfFirst { it.index == toQueueIndex }
+        if (fromPosInList >= 0 && toPosInList >= 0) {
+            val moved = currentList.removeAt(fromPosInList)
+            currentList.add(toPosInList, moved)
+            val baseIdx = st.queueItems.firstOrNull()?.index ?: 0
+            val reindexed = currentList.mapIndexed { i, item -> item.copy(index = baseIdx + i) }
+            _state.update { it.copy(queueItems = reindexed) }
+        }
+
+        if (usingWebEngine) {
+            evalWebJs(
+                """
+                (function() {
+                  try {
+                    var mk = (window.__amGetMk ? window.__amGetMk() : MusicKit.getInstance());
+                    if (!mk || !mk.queue) return;
+                    if (typeof mk.queue.move === 'function') {
+                      mk.queue.move($fromQueueIndex, $toQueueIndex);
+                    } else {
+                      var arr = Array.isArray(mk.queue._items)
+                        ? mk.queue._items
+                        : (Array.isArray(mk.queue.items) ? mk.queue.items : null);
+                      if (arr && $fromQueueIndex >= 0 && $fromQueueIndex < arr.length && $toQueueIndex >= 0 && $toQueueIndex < arr.length) {
+                        var moved = arr.splice($fromQueueIndex, 1)[0];
+                        arr.splice($toQueueIndex, 0, moved);
+                        if (typeof mk.queue._reindex === 'function') mk.queue._reindex();
+                      }
+                    }
+                    window.__amCuedKey = '';
+                    if (window.__amEmitQueue) window.__amEmitQueue();
+                  } catch (e) {}
+                })();
+                """.trimIndent()
+            )
+            return
+        }
+
+        val ctrl = nativeController ?: return
+        val nativeItems = ctrl.queueItems
+        val fromItem = nativeItems.getOrNull(fromQueueIndex) ?: return
+        val targetItem = nativeItems.getOrNull(toQueueIndex) ?: return
+        val insertionType = if (fromQueueIndex < toQueueIndex) {
+            PlaybackQueueInsertionType.INSERTION_TYPE_AFTER_CURRENT_ITEM
+        } else {
+            PlaybackQueueInsertionType.INSERTION_TYPE_BEFORE_CURRENT_ITEM
+        }
+        runCatching {
+            ctrl.moveQueueItemWithId(fromItem.playbackQueueId, targetItem.playbackQueueId, insertionType)
+        }
+    }
+
     fun toggleAutoplay() {
         val next = !_state.value.autoplayEnabled
         _state.update { it.copy(autoplayEnabled = next) }

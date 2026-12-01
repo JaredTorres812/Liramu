@@ -81,10 +81,15 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
 import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.CastConnected
@@ -470,6 +475,7 @@ fun ExpandedNowPlayingScreen(
     onToggleAutoplay: () -> Unit = {},
     onCycleTransitionMode: () -> Unit = {},
     onSkipToQueueIndex: (Int) -> Unit = {},
+    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
     onOpenMoreMenu: (HomeItem) -> Unit = {},
     openLyricsNonce: Long = 0L,
     openQueueNonce: Long = 0L,
@@ -2370,6 +2376,7 @@ fun ExpandedNowPlayingScreen(
                 onBack = { centerMode = NowPlayingCenterMode.ARTWORK },
                 onToggleAutoplay = onToggleAutoplay,
                 onSkipToIndex = onSkipToQueueIndex,
+                onMoveQueueItem = onMoveQueueItem,
                 onOpenTrackMenu = { qItem ->
                     val asHome = HomeItem(
                         id = qItem.id,
@@ -3472,6 +3479,7 @@ private fun FullScreenQueuePage(
     onBack: () -> Unit,
     onToggleAutoplay: () -> Unit,
     onSkipToIndex: (Int) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
     onOpenTrackMenu: (com.applemusic.android.data.model.QueueTrackItem) -> Unit,
     loadListeningHistory: suspend () -> List<HomeItem> = { emptyList() },
     onPlayHistoryItem: (HomeItem) -> Unit = {}
@@ -3769,7 +3777,23 @@ private fun FullScreenQueuePage(
                     )
                 }
             } else {
+                val haptic = LocalHapticFeedback.current
+                val density = LocalDensity.current
+                val rowHeightPx = with(density) { 71.dp.toPx() }
+                var localQueue by remember { mutableStateOf(playback.queueItems) }
+                var draggingListIdx by remember { mutableStateOf<Int?>(null) }
+                var dragOriginQueueIdx by remember { mutableIntStateOf(-1) }
+                var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
+                LaunchedEffect(playback.queueItems) {
+                    if (draggingListIdx == null) {
+                        localQueue = playback.queueItems
+                    }
+                }
+
+                val queueListState = rememberLazyListState()
                 LazyColumn(
+                    state = queueListState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
@@ -3777,28 +3801,40 @@ private fun FullScreenQueuePage(
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     itemsIndexed(
-                        items = playback.queueItems,
-                        key = { _, q -> "${q.index}_${q.id}" }
+                        items = localQueue,
+                        key = { _, q -> "q_${q.id}_${q.title}_${q.index}" }
                     ) { idx, qItem ->
                         val isCurrent = qItem.index == playback.queuePosition
+                        val isDragging = draggingListIdx == idx
                         val rowShape = segmentedRowShape(
                             isFirst = idx == 0,
-                            isLast = idx == playback.queueItems.lastIndex
+                            isLast = idx == localQueue.lastIndex
                         )
                         Surface(
                             shape = rowShape,
-                            color = if (isCurrent) activeBg else tonalBg,
+                            color = when {
+                                isCurrent -> activeBg
+                                isDragging -> activeBg.copy(alpha = 0.88f)
+                                else -> tonalBg
+                            },
+                            shadowElevation = if (isDragging) 12.dp else 0.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .zIndex(if (isDragging) 10f else 0f)
+                                .graphicsLayer {
+                                    translationY = if (isDragging) dragOffsetY else 0f
+                                    scaleX = if (isDragging) 1.025f else 1f
+                                    scaleY = if (isDragging) 1.025f else 1f
+                                }
                                 .clip(rowShape)
-                                .clickable { onSkipToIndex(qItem.index) }
+                                .clickable(enabled = draggingListIdx == null) { onSkipToIndex(qItem.index) }
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 ArtworkBox(
                                     artworkUrl = qItem.artworkUrl,
@@ -3813,7 +3849,7 @@ private fun FullScreenQueuePage(
                                         text = qItem.title,
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                        color = if (isCurrent) activeFg else Color.White,
+                                        color = if (isCurrent || isDragging) activeFg else Color.White,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -3821,7 +3857,7 @@ private fun FullScreenQueuePage(
                                         Text(
                                             text = if (isCurrent) "Sonando · ${qItem.subtitle}" else qItem.subtitle,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = if (isCurrent) activeFg.copy(alpha = 0.80f) else Color.White.copy(alpha = 0.72f),
+                                            color = if (isCurrent || isDragging) activeFg.copy(alpha = 0.80f) else Color.White.copy(alpha = 0.72f),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -3829,14 +3865,86 @@ private fun FullScreenQueuePage(
                                 }
                                 IconButton(
                                     onClick = { onOpenTrackMenu(qItem) },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.MoreVert,
                                         contentDescription = "Más opciones",
-                                        tint = if (isCurrent) activeFg else Color.White.copy(alpha = 0.85f),
+                                        tint = if (isCurrent || isDragging) activeFg else Color.White.copy(alpha = 0.85f),
                                         modifier = Modifier.size(20.dp)
                                     )
+                                }
+                                if (!isCurrent) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .pointerInput(qItem.id, qItem.index) {
+                                                detectDragGestures(
+                                                    onDragStart = {
+                                                        val startIdx = localQueue.indexOfFirst { it.id == qItem.id && it.index == qItem.index }
+                                                        if (startIdx >= 0) {
+                                                            draggingListIdx = startIdx
+                                                            dragOriginQueueIdx = localQueue[startIdx].index
+                                                            dragOffsetY = 0f
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        }
+                                                    },
+                                                    onDragEnd = {
+                                                        val endListIdx = draggingListIdx
+                                                        val originQ = dragOriginQueueIdx
+                                                        if (endListIdx != null && originQ >= 0 && playback.queueItems.isNotEmpty()) {
+                                                            val baseQ = playback.queueItems.first().index
+                                                            val targetQ = baseQ + endListIdx
+                                                            if (targetQ != originQ && targetQ != playback.queuePosition) {
+                                                                onMoveQueueItem(originQ, targetQ)
+                                                            }
+                                                        }
+                                                        draggingListIdx = null
+                                                        dragOriginQueueIdx = -1
+                                                        dragOffsetY = 0f
+                                                    },
+                                                    onDragCancel = {
+                                                        localQueue = playback.queueItems
+                                                        draggingListIdx = null
+                                                        dragOriginQueueIdx = -1
+                                                        dragOffsetY = 0f
+                                                    },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        val curIdx = draggingListIdx ?: return@detectDragGestures
+                                                        dragOffsetY += dragAmount.y
+                                                        val threshold = rowHeightPx * 0.55f
+                                                        val step = when {
+                                                            dragOffsetY > threshold -> 1
+                                                            dragOffsetY < -threshold -> -1
+                                                            else -> 0
+                                                        }
+                                                        if (step != 0) {
+                                                            val nextIdx = curIdx + step
+                                                            if (nextIdx in localQueue.indices &&
+                                                                localQueue[nextIdx].index != playback.queuePosition
+                                                            ) {
+                                                                val mutable = localQueue.toMutableList()
+                                                                val moved = mutable.removeAt(curIdx)
+                                                                mutable.add(nextIdx, moved)
+                                                                localQueue = mutable
+                                                                draggingListIdx = nextIdx
+                                                                dragOffsetY -= step * rowHeightPx
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            }
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DragHandle,
+                                            contentDescription = "Arrastrar para reordenar",
+                                            tint = if (isDragging) activeFg else Color.White.copy(alpha = 0.65f),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

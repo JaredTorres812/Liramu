@@ -822,6 +822,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun skipToQueueIndex(index: Int) = playerManager.skipToQueueIndex(index)
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) = playerManager.moveQueueItem(fromIndex, toIndex)
     fun toggleAutoplay() = playerManager.toggleAutoplay()
     fun cycleRepeatMode() = playerManager.cycleRepeatMode()
     fun toggleShuffle() = playerManager.toggleShuffle()
