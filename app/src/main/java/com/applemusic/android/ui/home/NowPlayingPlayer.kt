@@ -568,6 +568,7 @@ fun ExpandedNowPlayingScreen(
 
     val lyricsActive = centerMode == NowPlayingCenterMode.LYRICS
     val queueActive = centerMode == NowPlayingCenterMode.QUEUE
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
 
     val customOverrides by com.applemusic.android.data.settings.MediaCustomizationStore
         .ensureLoaded(context)
@@ -1568,6 +1569,28 @@ fun ExpandedNowPlayingScreen(
                     }
                 }
 
+                if (!isVideoContent) {
+                    val sleepActive = playback.sleepTimerEndOfTrack || playback.sleepTimerRemainingMs > 0L
+                    Surface(
+                        shape = midDockShape,
+                        color = if (sleepActive) skipBg else dockBg,
+                        contentColor = if (sleepActive) skipFg else onPlayerPrimary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(dockHeight)
+                            .clip(midDockShape)
+                            .clickable { showSleepTimerSheet = true }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bedtime,
+                                contentDescription = "Temporizador de sueño",
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                }
+
                 Surface(
                     shape = rightDockShape,
                     color = if (repeatMode > 0) skipBg else dockBg,
@@ -2396,6 +2419,75 @@ fun ExpandedNowPlayingScreen(
                 onPlayHistoryItem = onPlayHistoryItem
             )
         }
+
+        if (showSleepTimerSheet) {
+            val sleepOptions = listOf(
+                15 to "15 minutos",
+                30 to "30 minutos",
+                45 to "45 minutos",
+                60 to "1 hora",
+                -1 to "Al terminar esta canción",
+                0 to "Desactivar temporizador"
+            )
+            ModalBottomSheet(
+                onDismissRequest = { showSleepTimerSheet = false },
+                containerColor = fallbackBg,
+                contentColor = Color.White
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bedtime,
+                            contentDescription = null,
+                            tint = titleTint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "Temporizador de sueño",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                    }
+                    sleepOptions.forEach { (mins, label) ->
+                        val isOff = mins == 0
+                        val showRow = !isOff || playback.sleepTimerEndOfTrack || playback.sleepTimerRemainingMs > 0L
+                        if (showRow) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isOff) Color(0x33FF453A) else Color.White.copy(alpha = 0.12f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        actionCtrl?.onSetSleepTimer?.invoke(mins)
+                                        showSleepTimerSheet = false
+                                    }
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isOff) Color(0xFFFF6961) else Color.White,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+        }
     }
 }
 
@@ -2583,6 +2675,8 @@ private fun FullScreenLyricsPage(
     val appStrings = LocalAppStrings.current
     val targetLangCode = appStrings.langCode
     var showTranslation by remember(item.id) { mutableStateOf(false) }
+    var showPronunciation by remember(item.id) { mutableStateOf(false) }
+    val hasRomanization = remember(lyrics) { lyrics?.lines?.any { !it.romanization.isNullOrBlank() } == true }
     var isTranslating by remember(item.id) { mutableStateOf(false) }
     var autoTranslations by remember(item.id, targetLangCode) { mutableStateOf<List<String>?>(null) }
 
@@ -2835,8 +2929,25 @@ private fun FullScreenLyricsPage(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                 ) {
+                    if (hasRomanization) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (showPronunciation) accentBg else tonalBg,
+                            contentColor = if (showPronunciation) accentFg else Color.White,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { showPronunciation = !showPronunciation }
+                        ) {
+                            Text(
+                                text = "Aa",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
                     Surface(
                         shape = CircleShape,
                         color = if (showTranslation) accentBg else tonalBg,
@@ -2978,6 +3089,9 @@ private fun FullScreenLyricsPage(
                                     line.translation?.takeIf { it.isNotBlank() }
                                         ?: autoTranslations?.getOrNull(idx)?.takeIf { it.isNotBlank() }
                                 } else null
+                                val romanizedLine = if (showPronunciation) {
+                                    line.romanization?.takeIf { it.isNotBlank() }
+                                } else null
                                 LyricLineItem(
                                     idx = idx,
                                     line = line,
@@ -2987,6 +3101,7 @@ private fun FullScreenLyricsPage(
                                     activeIndexProvider = activeIndexProvider,
                                     isUserBrowsing = isUserBrowsing,
                                     translatedText = translatedLine,
+                                    romanizedText = romanizedLine,
                                     onSeekLine = { startMs ->
                                         isUserBrowsing = false
                                         onSeek(startMs)
@@ -3183,6 +3298,7 @@ private fun LyricLineItem(
     activeIndexProvider: () -> Int,
     isUserBrowsing: Boolean,
     translatedText: String? = null,
+    romanizedText: String? = null,
     onSeekLine: (Long) -> Unit
 ) {
     val isWithinLine by remember(line, synced) {
@@ -3259,6 +3375,20 @@ private fun LyricLineItem(
                 letterSpacing = (-0.5).sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = Color.White,
+                textAlign = textAlign,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // Pronunciación / Romanización nativa de Apple Music (x-roman)
+        if (!romanizedText.isNullOrBlank() && !romanizedText.equals(line.text, ignoreCase = true)) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = romanizedText,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.White.copy(alpha = if (isCurrent) 0.78f else 0.54f),
                 textAlign = textAlign,
                 modifier = Modifier.fillMaxWidth()
             )

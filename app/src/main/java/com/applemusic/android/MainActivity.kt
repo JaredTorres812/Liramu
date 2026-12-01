@@ -333,7 +333,9 @@ private fun AppleMusicApp(
                 showFullscreenVideo = false
                 showNowPlaying = true
                 openQueueNonce++
-            }
+            },
+            onPlayNext = homeViewModel::playNext,
+            onPlayLater = homeViewModel::playLater
         )
     }
 

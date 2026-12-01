@@ -865,6 +865,17 @@ internal fun ExpressiveMediaRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                if (!item.lyricSnippet.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "«${item.lyricSnippet}»",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                        color = contentColor.copy(alpha = 0.78f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             if (isPlayable) {
                 Surface(

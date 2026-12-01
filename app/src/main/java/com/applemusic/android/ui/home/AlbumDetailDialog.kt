@@ -47,10 +47,14 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -1579,16 +1583,100 @@ private fun TrackCardRow(
 ) {
     val actionCtrl = LocalMediaActionController.current
     val available = track.isAvailable
-    Surface(
-        shape = shape,
-        color = cardBg,
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val playNextThresholdPx = with(density) { 62.dp.toPx() }
+    val playLaterThresholdPx = with(density) { 140.dp.toPx() }
+    val maxSwipePx = with(density) { 180.dp.toPx() }
+    var rawSwipeX by remember(track.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    var lastSwipeStage by remember(track.id) { androidx.compose.runtime.mutableIntStateOf(0) }
+    val animatedSwipeX by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = rawSwipeX,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = 0.78f,
+            stiffness = 500f
+        ),
+        label = "track_swipe_x"
+    )
+    val canSwipeQueue = !isReordering && available && actionCtrl?.onPlayNext != null
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .alpha(if (available) 1f else 0.44f)
             .clip(shape)
-            .clickable(enabled = available, onClick = onClick)
     ) {
+        if (animatedSwipeX > 4f) {
+            val isPlayLaterStage = animatedSwipeX >= playLaterThresholdPx
+            val revealBg = if (isPlayLaterStage) Color(0xFFFF9F0A) else Color(0xFF5E5CE6)
+            Row(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(revealBg)
+                    .padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = if (isPlayLaterStage) Icons.AutoMirrored.Rounded.QueueMusic else Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = if (isPlayLaterStage) "Al final" else "A continuación",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+        }
+        Surface(
+            shape = shape,
+            color = cardBg,
+            modifier = Modifier
+                .fillMaxWidth()
+                .alpha(if (available) 1f else 0.44f)
+                .graphicsLayer { translationX = animatedSwipeX }
+                .then(
+                    if (canSwipeQueue) {
+                        Modifier.pointerInput(track.id) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    when {
+                                        rawSwipeX >= playLaterThresholdPx -> actionCtrl?.onPlayLater?.invoke(trackItem)
+                                        rawSwipeX >= playNextThresholdPx -> actionCtrl?.onPlayNext?.invoke(trackItem)
+                                    }
+                                    rawSwipeX = 0f
+                                    lastSwipeStage = 0
+                                },
+                                onDragCancel = {
+                                    rawSwipeX = 0f
+                                    lastSwipeStage = 0
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    val next = (rawSwipeX + dragAmount).coerceIn(0f, maxSwipePx)
+                                    if (next > 0f || rawSwipeX > 0f) {
+                                        change.consume()
+                                        rawSwipeX = next
+                                        val stage = when {
+                                            next >= playLaterThresholdPx -> 2
+                                            next >= playNextThresholdPx -> 1
+                                            else -> 0
+                                        }
+                                        if (stage != lastSwipeStage && stage > 0) {
+                                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                        }
+                                        lastSwipeStage = stage
+                                    }
+                                }
+                            )
+                        }
+                    } else Modifier
+                )
+                .clip(shape)
+                .clickable(enabled = available && rawSwipeX < 4f, onClick = onClick)
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1764,6 +1852,7 @@ private fun TrackCardRow(
                 }
             }
         }
+    }
     }
 }
 

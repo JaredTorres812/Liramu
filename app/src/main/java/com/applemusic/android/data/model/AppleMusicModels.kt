@@ -198,5 +198,7 @@ data class HomeItem(
     /** Stream HLS animado (`editorialVideo`) de Apple Music si existe. */
     val motionArtworkUrl: String? = null,
     /** Fotos de perfil de amigos que escucharon este contenido (`socialBadge`). */
-    val friendBadges: List<FriendBadge> = emptyList()
+    val friendBadges: List<FriendBadge> = emptyList(),
+    /** Fragmento de letra coincidente en búsqueda por letra (`lyricHighlights`). */
+    val lyricSnippet: String? = null
 )

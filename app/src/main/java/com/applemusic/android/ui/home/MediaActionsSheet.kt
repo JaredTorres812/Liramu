@@ -127,6 +127,8 @@ class MediaActionController(
     val sleepTimerLabel: (() -> String?)? = null,
     val onOpenLyricsInPlayer: (() -> Unit)? = null,
     val onOpenQueueInPlayer: (() -> Unit)? = null,
+    val onPlayNext: ((HomeItem) -> Unit)? = null,
+    val onPlayLater: ((HomeItem) -> Unit)? = null,
     /** Resuelve (albumId, artistId) de una canción cuando el estado de la cuenta no los trae. */
     val resolveAlbumAndArtist: (suspend (HomeItem) -> Pair<String?, String?>)? = null
 )

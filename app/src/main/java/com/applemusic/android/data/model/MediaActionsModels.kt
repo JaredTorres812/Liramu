@@ -45,7 +45,8 @@ data class LyricLine(
     val isSecondaryAgent: Boolean = false,
     val backgroundText: String? = null,
     val backgroundWords: List<LyricWord> = emptyList(),
-    val translation: String? = null
+    val translation: String? = null,
+    val romanization: String? = null
 )
 
 data class SongLyrics(
@@ -260,6 +261,7 @@ object TtmlLyricsParser {
             val bgWords = mutableListOf<LyricWord>()
             val bgTextBuilder = StringBuilder()
             val translationBuilder = StringBuilder()
+            val romanizationBuilder = StringBuilder()
             var pendingMainSpace = false
             var pendingBgSpace = false
 
@@ -300,7 +302,7 @@ object TtmlLyricsParser {
                             return
                         }
                         val role = childEl.attrAny("ttm:role", "role")?.lowercase().orEmpty()
-                        // Capturar traducciones nativas de Apple Music (x-translation) e ignorar romanizaciones (x-roman)
+                        // Capturar traducciones nativas (x-translation) y pronunciación/romanización (x-roman)
                         if (role == "x-translation") {
                             val tr = childEl.textContent?.replace(Regex("[\\r\\n\\t]+"), " ")?.trim().orEmpty()
                             if (tr.isNotEmpty()) {
@@ -309,7 +311,14 @@ object TtmlLyricsParser {
                             }
                             return
                         }
-                        if (role == "x-roman") return
+                        if (role == "x-roman") {
+                            val rom = childEl.textContent?.replace(Regex("[\\r\\n\\t]+"), " ")?.trim().orEmpty()
+                            if (rom.isNotEmpty()) {
+                                if (romanizationBuilder.isNotEmpty()) romanizationBuilder.append(' ')
+                                romanizationBuilder.append(rom)
+                            }
+                            return
+                        }
                         val childInBg = inBackground || role == "x-bg"
                         val cStart = childEl.attrAny("begin")?.let { parseTimeMs(it, tickRate, frameRate) }?.plus(parentOffsetMs)
                         val cEnd = childEl.attrAny("end")?.let { parseTimeMs(it, tickRate, frameRate) }?.plus(parentOffsetMs)
@@ -345,6 +354,10 @@ object TtmlLyricsParser {
                 .replace(Regex("[ \\t\\r]+"), " ")
                 .trim()
                 .takeIf { it.isNotEmpty() }
+            val cleanRomanization = romanizationBuilder.toString()
+                .replace(Regex("[ \\t\\r]+"), " ")
+                .trim()
+                .takeIf { it.isNotEmpty() }
 
             if (cleanText.isEmpty() && cleanBgText == null) continue
 
@@ -365,7 +378,8 @@ object TtmlLyricsParser {
                 isSecondaryAgent = isSecondary,
                 backgroundText = effectiveBgText,
                 backgroundWords = effectiveBgWords,
-                translation = cleanTranslation
+                translation = cleanTranslation,
+                romanization = cleanRomanization
             )
         }
 

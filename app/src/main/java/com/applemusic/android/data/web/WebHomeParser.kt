@@ -800,6 +800,8 @@ object WebHomeParser {
             ?: ea?.values?.firstOrNull()?.obj
         val catalogId = catObj?.str("id") ?: attrs["playParams"].obj?.str("catalogId") ?: attrs["playParams"].obj?.str("id")
 
+        val lyricSnippet = extractLyricHighlight(res["meta"].obj) ?: extractLyricHighlight(attrs)
+
         return HomeItem(
             id = id,
             type = type,
@@ -811,8 +813,32 @@ object WebHomeParser {
             textColorHex = artwork?.str("textColor1"),
             url = attrs.str("url"),
             catalogId = catalogId,
-            motionArtworkUrl = extractMotionVideoUrl(attrs)
+            motionArtworkUrl = extractMotionVideoUrl(attrs),
+            lyricSnippet = lyricSnippet
         )
+    }
+
+    private fun extractLyricHighlight(container: JsonObject?): String? {
+        if (container == null) return null
+        val raw = container["lyricHighlights"] ?: container["lyrics"] ?: return null
+        val text = when {
+            raw.prim?.contentOrNull != null -> raw.prim?.contentOrNull
+            raw.arr != null -> raw.arr?.firstNotNullOfOrNull { el ->
+                el.prim?.contentOrNull
+                    ?: el.obj?.str("phrase")
+                    ?: el.obj?.str("text")
+                    ?: el.obj?.get("lines").arr?.mapNotNull { it.prim?.contentOrNull }?.joinToString(" / ")
+            }
+            raw.obj != null -> raw.obj?.str("phrase")
+                ?: raw.obj?.str("text")
+                ?: raw.obj?.get("highlights").arr?.firstNotNullOfOrNull { it.prim?.contentOrNull }
+            else -> null
+        } ?: return null
+        return text
+            .replace(Regex("<[^>]+>"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .takeIf { it.isNotBlank() }
     }
 
     private fun extractMotionVideoUrl(attrs: JsonObject?): String? {
