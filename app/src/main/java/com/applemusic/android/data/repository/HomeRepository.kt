@@ -2131,7 +2131,7 @@ class HomeRepository(
         val sf = creds.storefront.ifBlank { DEFAULT_STOREFRONT }
         val localeTag = locale()
         val songId = resolveCatalogSongId(item) ?: return null
-        val cacheKey = "lyrics_v3_${sf}_${localeTag}_$songId"
+        val cacheKey = "lyrics_v4_${sf}_${localeTag}_$songId"
         lyricsCache[cacheKey]?.let { return it }
         readDiskCache(cacheKey, LYRICS_CACHE_TTL_MS)?.let { cached ->
             TtmlLyricsParser.parseLyricsResponse(songId, cached)?.let {
@@ -2141,30 +2141,64 @@ class HomeRepository(
         }
 
         val lyricsLocaleTag = localeTag.ifBlank { "en-US" }
+        val baseLang = lyricsLocaleTag.substringBefore('-').substringBefore('_').lowercase().ifBlank { "en" }
+        val scriptTag = if (baseLang == "en") "en-Latn" else "$baseLang-Latn,en-Latn"
+
+        fun SongLyrics.hasNonLatinChars(): Boolean =
+            lines.any { l -> l.text.any { ch -> ch.code > 0x024F && Character.isLetter(ch) } }
+
+        fun SongLyrics.hasNativeRomanization(): Boolean =
+            lines.any { !it.romanization.isNullOrBlank() }
+
         val syllableBody = runCatching {
             ampApiService.getSyllableLyricsRaw(
                 storefront = sf,
                 songId = songId,
-                locale = localeTag,
                 lyricsLocale = lyricsLocaleTag,
-                script = "en-Latn"
+                script = scriptTag
             ).string()
         }.getOrNull()
-        syllableBody?.let { raw ->
-            TtmlLyricsParser.parseLyricsResponse(songId, raw)?.let { parsed ->
-                writeDiskCache(cacheKey, raw)
-                lyricsCache[cacheKey] = parsed
-                return parsed
+        val syllableParsed = syllableBody?.let { TtmlLyricsParser.parseLyricsResponse(songId, it) }
+
+        if (syllableParsed != null) {
+            if (!syllableParsed.hasNativeRomanization() && syllableParsed.hasNonLatinChars()) {
+                val standardForRom = runCatching {
+                    ampApiService.getLyricsRaw(
+                        storefront = sf,
+                        songId = songId,
+                        lyricsLocale = lyricsLocaleTag,
+                        script = scriptTag
+                    ).string()
+                }.getOrNull()?.let { TtmlLyricsParser.parseLyricsResponse(songId, it) }
+
+                if (standardForRom != null && standardForRom.hasNativeRomanization()) {
+                    val mergedLines = syllableParsed.lines.mapIndexed { idx, sLine ->
+                        val matched = standardForRom.lines.minByOrNull { kotlin.math.abs(it.startMs - sLine.startMs) }
+                            ?.takeIf { kotlin.math.abs(it.startMs - sLine.startMs) <= 1500L && !it.romanization.isNullOrBlank() }
+                            ?: standardForRom.lines.getOrNull(idx)?.takeIf { !it.romanization.isNullOrBlank() }
+                        if (matched != null) {
+                            sLine.copy(
+                                romanization = matched.romanization,
+                                romanizationWords = matched.romanizationWords.ifEmpty { sLine.romanizationWords }
+                            )
+                        } else sLine
+                    }
+                    val merged = syllableParsed.copy(lines = mergedLines)
+                    lyricsCache[cacheKey] = merged
+                    return merged
+                }
             }
+            syllableBody?.let { writeDiskCache(cacheKey, it) }
+            lyricsCache[cacheKey] = syllableParsed
+            return syllableParsed
         }
 
         val standardBody = runCatching {
             ampApiService.getLyricsRaw(
                 storefront = sf,
                 songId = songId,
-                locale = localeTag,
                 lyricsLocale = lyricsLocaleTag,
-                script = "en-Latn"
+                script = scriptTag
             ).string()
         }.getOrNull()
         standardBody?.let { raw ->

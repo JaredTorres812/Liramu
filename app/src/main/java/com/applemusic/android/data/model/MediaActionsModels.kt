@@ -230,13 +230,10 @@ object TtmlLyricsParser {
             } else if (local == "transliteration") {
                 val trLang = el.attrAny("xml:lang", "lang").orEmpty()
                 val isLatn = trLang.contains("latn", ignoreCase = true)
-                val textNodes = el.getElementsByTagName("*")
-                for (j in 0 until textNodes.length) {
-                    val tEl = textNodes.item(j) as? Element ?: continue
-                    if (!tEl.tagName.substringAfter(':').equals("text", ignoreCase = true)) continue
-                    val forKey = tEl.attrAny("for")?.trim().orEmpty()
-                    if (forKey.isEmpty()) continue
-                    if (transliterationByKey.containsKey(forKey) && (transliterationIsLatnByKey[forKey] == true || !isLatn)) continue
+
+                fun extractTranslitElement(tEl: Element, forKey: String) {
+                    if (forKey.isEmpty()) return
+                    if (transliterationByKey.containsKey(forKey) && (transliterationIsLatnByKey[forKey] == true || !isLatn)) return
 
                     val romTextBuilder = StringBuilder()
                     val romWords = mutableListOf<LyricWord>()
@@ -292,15 +289,36 @@ object TtmlLyricsParser {
                         }
                     }
                 }
+
+                val directFor = el.attrAny("for", "itunes:for")?.trim().orEmpty()
+                if (directFor.isNotEmpty()) {
+                    extractTranslitElement(el, directFor)
+                } else {
+                    val textNodes = el.getElementsByTagName("*")
+                    for (j in 0 until textNodes.length) {
+                        val tEl = textNodes.item(j) as? Element ?: continue
+                        if (!tEl.tagName.substringAfter(':').equals("text", ignoreCase = true)) continue
+                        val forKey = tEl.attrAny("for", "itunes:for")?.trim().orEmpty()
+                        extractTranslitElement(tEl, forKey)
+                    }
+                }
             } else if (local == "translation") {
+                val trType = el.attrAny("type")?.lowercase().orEmpty()
+                val isTranslitTranslation = trType == "transliteration"
                 val textNodes = el.getElementsByTagName("*")
                 for (j in 0 until textNodes.length) {
                     val tEl = textNodes.item(j) as? Element ?: continue
                     if (!tEl.tagName.substringAfter(':').equals("text", ignoreCase = true)) continue
-                    val forKey = tEl.attrAny("for")?.trim().orEmpty()
+                    val forKey = tEl.attrAny("for", "itunes:for")?.trim().orEmpty()
                     val tr = tEl.textContent?.replace(Regex("[\\r\\n\\t]+"), " ")?.trim().orEmpty()
-                    if (forKey.isNotEmpty() && tr.isNotEmpty() && !translationByKey.containsKey(forKey)) {
-                        translationByKey[forKey] = tr
+                    if (forKey.isNotEmpty() && tr.isNotEmpty()) {
+                        if (isTranslitTranslation) {
+                            if (!transliterationByKey.containsKey(forKey)) {
+                                transliterationByKey[forKey] = tr
+                            }
+                        } else if (!translationByKey.containsKey(forKey)) {
+                            translationByKey[forKey] = tr
+                        }
                     }
                 }
             }
@@ -447,7 +465,7 @@ object TtmlLyricsParser {
             val effectiveBgText = if (cleanText.isNotEmpty()) cleanBgText else null
             val effectiveBgWords = if (cleanText.isNotEmpty()) bgWords else emptyList()
 
-            val pKey = el.attrAny("itunes:key", "key")?.trim().orEmpty()
+            val pKey = el.attrAny("itunes:key", "key", "xml:id", "id")?.trim().orEmpty()
             val finalTranslation = cleanTranslation ?: pKey.takeIf { it.isNotEmpty() }?.let { translationByKey[it] }
             val finalRomanization = cleanRomanization ?: pKey.takeIf { it.isNotEmpty() }?.let { transliterationByKey[it] }
             val finalRomanizationWords = pKey.takeIf { it.isNotEmpty() }?.let { transliterationWordsByKey[it] }.orEmpty()
@@ -494,31 +512,33 @@ object TtmlLyricsParser {
         val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
         fun extractTtmlFromAttrs(attrs: JsonObject?): String? {
             if (attrs == null) return null
+            val candidates = mutableListOf<String>()
             val loc = attrs["ttmlLocalizations"]
             when (loc) {
-                is JsonPrimitive -> loc.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+                is JsonPrimitive -> loc.contentOrNull?.takeIf { it.isNotBlank() }?.let { candidates += it }
                 is JsonObject -> {
-                    loc.values.firstNotNullOfOrNull { v ->
+                    loc.values.forEach { v ->
                         when (v) {
-                            is JsonPrimitive -> v.contentOrNull?.takeIf { it.isNotBlank() }
-                            is JsonObject -> (v["ttml"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                            else -> null
+                            is JsonPrimitive -> v.contentOrNull?.takeIf { it.isNotBlank() }?.let { candidates += it }
+                            is JsonObject -> (v["ttml"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { candidates += it }
+                            else -> Unit
                         }
-                    }?.let { return it }
+                    }
                 }
                 is JsonArray -> {
-                    loc.firstNotNullOfOrNull { v ->
+                    loc.forEach { v ->
                         when (v) {
-                            is JsonPrimitive -> v.contentOrNull?.takeIf { it.isNotBlank() }
-                            is JsonObject -> (v["ttml"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                            else -> null
+                            is JsonPrimitive -> v.contentOrNull?.takeIf { it.isNotBlank() }?.let { candidates += it }
+                            is JsonObject -> (v["ttml"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { candidates += it }
+                            else -> Unit
                         }
-                    }?.let { return it }
+                    }
                 }
                 else -> Unit
             }
-            (attrs["ttml"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
-            return null
+            (attrs["ttml"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { candidates += it }
+            return candidates.firstOrNull { it.contains("<transliteration", ignoreCase = true) }
+                ?: candidates.firstOrNull()
         }
 
         val firstData = root["data"]?.let { it as? JsonArray }?.firstOrNull() as? JsonObject
