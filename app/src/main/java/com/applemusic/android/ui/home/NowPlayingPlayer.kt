@@ -148,8 +148,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
@@ -167,12 +165,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -191,6 +186,14 @@ import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import android.graphics.Bitmap
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.style.ResolvedTextDirection
+import coil.transform.Transformation
 
 private enum class AudioOutputKind(val fallbackLabel: String, val icon: ImageVector) {
     PHONE_SPEAKER("Este teléfono", Icons.Rounded.PhoneAndroid),
@@ -716,14 +719,11 @@ fun ExpandedNowPlayingScreen(
     ) {
         // Fondo con la portada real difuminada
         if (!item.artworkUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = item.artworkUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
+            BlurredArtworkBackdrop(
+                artworkUrl = item.artworkUrl,
                 modifier = Modifier
                     .fillMaxSize()
                     .scale(1.25f)
-                    .blur(if (lyricsActive) 100.dp else 80.dp)
             )
         }
 
@@ -2798,14 +2798,11 @@ private fun FullScreenLyricsPage(
             )
     ) {
         if (!embedded && !item.artworkUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = item.artworkUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
+            BlurredArtworkBackdrop(
+                artworkUrl = item.artworkUrl,
                 modifier = Modifier
                     .fillMaxSize()
                     .scale(1.25f)
-                    .blur(100.dp)
             )
         }
         if (!embedded) Box(
@@ -3071,10 +3068,11 @@ private fun FullScreenLyricsPage(
                                     derivedStateOf { synced && firstLineStartMs >= 4500L && livePositionMs < firstLineStartMs }
                                 }
                                 if (showIntro) {
-                                    val introProgress = (livePositionMs.toFloat() / firstLineStartMs.coerceAtLeast(1L).toFloat())
-                                        .coerceIn(0f, 1f)
                                     InstrumentalSyncDots(
-                                        progress = introProgress,
+                                        progressProvider = {
+                                            (livePositionMs.toFloat() / firstLineStartMs.coerceAtLeast(1L).toFloat())
+                                                .coerceIn(0f, 1f)
+                                        },
                                         accent = Color.White,
                                         alignEnd = false
                                     )
@@ -3482,7 +3480,13 @@ private fun hasRealWordTiming(
     return !(spansWholeLine && w.text.trim().contains(' '))
 }
 
-/** Texto con barrido palabra a palabra. Solo este composable se recompone con el reloj (~60 Hz). */
+/**
+ * Texto con barrido palabra a palabra estilo Apple Music Sing.
+ *
+ * El texto se maqueta UNA sola vez por línea; el reloj solo se lee en la fase de dibujo, así que a 60–120 Hz
+ * no hay recomposición ni re-maquetado (antes se reconstruía un AnnotatedString con un estilo por carácter en
+ * cada fotograma, lo que saturaba el hilo principal y llegaba a cortar el audio).
+ */
 @Composable
 private fun LyricSweepText(
     words: List<com.applemusic.android.data.model.LyricWord>,
@@ -3495,24 +3499,114 @@ private fun LyricSweepText(
     fontWeight: FontWeight,
     textAlign: TextAlign
 ) {
-    val bucket by remember { derivedStateOf { positionProvider() / 16L } }
-    val annotated = remember(words, bucket) {
-        buildAppleMusicSweepString(
-            words = words,
-            positionMs = bucket * 16L,
-            dimColor = dimColor,
-            litColor = litColor
-        )
+    val text = remember(words) { words.joinToString(separator = "") { it.text } }
+    val wordStarts = remember(words) {
+        IntArray(words.size).also { starts ->
+            var acc = 0
+            words.forEachIndexed { i, w ->
+                starts[i] = acc
+                acc += w.text.length
+            }
+        }
     }
+    val layoutState = remember(words) { mutableStateOf<TextLayoutResult?>(null) }
     Text(
-        text = annotated,
+        text = text,
+        color = dimColor,
         fontSize = fontSize,
         lineHeight = lineHeight,
         letterSpacing = letterSpacing,
         fontWeight = fontWeight,
         textAlign = textAlign,
-        modifier = Modifier.fillMaxWidth()
+        onTextLayout = { layoutState.value = it },
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawWithContent {
+                drawContent()
+                val layout = layoutState.value ?: return@drawWithContent
+                // Lectura del reloj en fase de dibujo: invalida solo el dibujo de esta línea.
+                val litChars = lyricSweepCharPosition(words, wordStarts, positionProvider())
+                drawLyricSweepOverlay(layout, litChars, litColor, featherPx = fontSize.toPx() * 0.7f)
+            }
     )
+}
+
+/** Posición del barrido en caracteres (con fracción) dentro del texto concatenado de [words]. Interna para pruebas. */
+internal fun lyricSweepCharPosition(
+    words: List<com.applemusic.android.data.model.LyricWord>,
+    wordStarts: IntArray,
+    positionMs: Long
+): Float {
+    var result = 0f
+    for (i in words.indices) {
+        val w = words[i]
+        if (positionMs >= w.endMs) {
+            result = (wordStarts[i] + w.text.length).toFloat()
+            continue
+        }
+        if (positionMs <= w.startMs) break
+        val dur = (w.endMs - w.startMs).coerceAtLeast(60L).toFloat()
+        val p = ((positionMs - w.startMs).toFloat() / dur).coerceIn(0f, 1f)
+        // Los espacios iniciales de la palabra no consumen tiempo de barrido.
+        val firstVisible = w.text.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) 0 else it }
+        val visibleLen = w.text.length - firstVisible
+        result = wordStarts[i] + firstVisible + p * visibleLen
+        break
+    }
+    return result
+}
+
+/**
+ * Pinta encima del texto tenue la parte ya cantada: las líneas visuales anteriores en color pleno y la línea
+ * actual con un degradado horizontal (borde difuminado) que termina en la posición del barrido.
+ */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLyricSweepOverlay(
+    layout: TextLayoutResult,
+    litChars: Float,
+    litColor: Color,
+    featherPx: Float
+) {
+    val total = layout.layoutInput.text.length
+    if (total == 0 || litChars <= 0f) return
+    val slack = featherPx * 2f
+    if (litChars >= total) {
+        drawText(layout, color = litColor)
+        return
+    }
+    val charIndex = litChars.toInt().coerceIn(0, total - 1)
+    val frac = litChars - charIndex
+    val lineIndex = layout.getLineForOffset(charIndex)
+
+    if (lineIndex > 0) {
+        clipRect(left = -slack, top = 0f, right = size.width + slack, bottom = layout.getLineBottom(lineIndex - 1)) {
+            drawText(layout, color = litColor)
+        }
+    }
+
+    val box = layout.getBoundingBox(charIndex)
+    val rtl = layout.getParagraphDirection(charIndex) == ResolvedTextDirection.Rtl
+    val x = if (rtl) box.right - frac * box.width else box.left + frac * box.width
+    val brush = if (rtl) {
+        Brush.horizontalGradient(
+            colors = listOf(Color.Transparent, litColor),
+            startX = x - featherPx / 2f,
+            endX = x + featherPx / 2f
+        )
+    } else {
+        Brush.horizontalGradient(
+            colors = listOf(litColor, Color.Transparent),
+            startX = x - featherPx / 2f,
+            endX = x + featherPx / 2f
+        )
+    }
+    clipRect(
+        left = -slack,
+        top = layout.getLineTop(lineIndex),
+        right = size.width + slack,
+        bottom = layout.getLineBottom(lineIndex)
+    ) {
+        drawText(layout, brush = brush)
+    }
 }
 
 @Composable
@@ -3529,88 +3623,130 @@ private fun LyricGapDots(
     }
     if (showGapDots) {
         val gapAfterMs = (nextLine.startMs - line.endMs).coerceAtLeast(1L)
-        val gapProgress = ((positionProvider() - line.endMs).toFloat() / gapAfterMs.toFloat()).coerceIn(0f, 1f)
         Spacer(Modifier.height(16.dp))
         InstrumentalSyncDots(
-            progress = gapProgress,
+            progressProvider = {
+                ((positionProvider() - line.endMs).toFloat() / gapAfterMs.toFloat()).coerceIn(0f, 1f)
+            },
             accent = Color.White,
             alignEnd = nextLine.isSecondaryAgent
         )
     }
 }
 /**
- * Barrido progresivo de izquierda a derecha estilo Apple Music Sing (sin parpadeos ni sombras que re-maqueten).
- * - Palabras ya cantadas: blanco sólido.
- * - Palabra actual: barrido suave carácter por carácter con borde difuminado, ignorando espacios iniciales.
- * - Palabras futuras: blanco tenue uniforme.
+ * Tres puntos animados estilo Apple Music para interludios instrumentales largos (>= 4.5 s).
  */
-private fun buildAppleMusicSweepString(
-    words: List<com.applemusic.android.data.model.LyricWord>,
-    positionMs: Long,
-    dimColor: Color,
-    litColor: Color
-) = buildAnnotatedString {
-    words.forEach { w ->
-        when {
-            positionMs >= w.endMs -> {
-                withStyle(SpanStyle(color = litColor)) { append(w.text) }
-            }
-            positionMs <= w.startMs -> {
-                withStyle(SpanStyle(color = dimColor)) { append(w.text) }
-            }
-            else -> {
-                val dur = (w.endMs - w.startMs).coerceAtLeast(60L).toFloat()
-                val p = ((positionMs - w.startMs).toFloat() / dur).coerceIn(0f, 1f)
-                val firstVisible = w.text.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) 0 else it }
-                if (firstVisible > 0) {
-                    withStyle(SpanStyle(color = litColor)) { append(w.text.substring(0, firstVisible)) }
-                }
-                val visible = w.text.substring(firstVisible)
-                val len = visible.length
-                if (len <= 1) {
-                    withStyle(SpanStyle(color = lerp(dimColor, litColor, p))) { append(visible) }
-                } else {
-                    val sweepPos = p * len
-                    for (i in 0 until len) {
-                        val charP = ((sweepPos - i) / 1.8f + 0.5f).coerceIn(0f, 1f)
-                        withStyle(SpanStyle(color = lerp(dimColor, litColor, charP))) {
-                            append(visible[i])
-                        }
+@Composable
+private fun InstrumentalSyncDots(
+    progressProvider: () -> Float,
+    accent: Color,
+    alignEnd: Boolean
+) {
+    // El progreso se lee solo al dibujar: los puntos se animan sin recomponer la lista en cada fotograma.
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalArrangement = if (alignEnd) Arrangement.spacedBy(6.dp, Alignment.End) else Arrangement.spacedBy(6.dp, Alignment.Start),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        repeat(3) { index ->
+            Box(
+                modifier = Modifier
+                    .size(12.6.dp)
+                    .drawBehind {
+                        val segStart = index / 3f
+                        val segEnd = (index + 1) / 3f
+                        val localP = ((progressProvider() - segStart) / (segEnd - segStart)).coerceIn(0f, 1f)
+                        val dotScale = 0.72f + 0.42f * localP
+                        drawCircle(
+                            color = lerp(accent.copy(alpha = 0.28f), Color.White, localP),
+                            radius = 5.5.dp.toPx() * dotScale
+                        )
                     }
-                }
-            }
+            )
         }
     }
 }
 
 /**
- * Tres puntos animados estilo Apple Music para interludios instrumentales largos (>= 4.5 s).
+ * Fondo con la portada difuminada. El desenfoque se calcula UNA vez sobre una miniatura (y queda en la caché
+ * de Coil); luego solo se escala con filtrado bilineal. Antes se usaba `Modifier.blur(80–100.dp)` a pantalla
+ * completa, que la GPU recalculaba en cada fotograma mientras la letra se animaba.
  */
 @Composable
-private fun InstrumentalSyncDots(
-    progress: Float,
-    accent: Color,
-    alignEnd: Boolean
+private fun BlurredArtworkBackdrop(
+    artworkUrl: String?,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        horizontalArrangement = if (alignEnd) Arrangement.spacedBy(10.dp, Alignment.End) else Arrangement.spacedBy(10.dp, Alignment.Start),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        repeat(3) { index ->
-            val segStart = index / 3f
-            val segEnd = (index + 1) / 3f
-            val localP = ((progress - segStart) / (segEnd - segStart)).coerceIn(0f, 1f)
-            val dotScale = 0.72f + 0.42f * localP
-            val dotColor = lerp(accent.copy(alpha = 0.28f), Color.White, localP)
-            Box(
-                modifier = Modifier
-                    .size((11.dp.value * dotScale).dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
+    if (artworkUrl.isNullOrBlank()) return
+    val context = LocalContext.current
+    val request = remember(artworkUrl) {
+        ImageRequest.Builder(context)
+            .data(artworkUrl)
+            .size(BackdropBlurTransformation.DECODE_PX)
+            .transformations(BackdropBlurTransformation)
+            .build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+    )
+}
+
+/** Reduce la portada a [SMALL_PX] px y aplica un desenfoque de caja de 3 pasadas (≈ gaussiano). */
+private object BackdropBlurTransformation : Transformation {
+    const val DECODE_PX = 256
+    private const val SMALL_PX = 72
+    private const val RADIUS = 4
+    private const val PASSES = 3
+
+    override val cacheKey: String = "am_backdrop_blur_${SMALL_PX}_${RADIUS}_$PASSES"
+
+    override suspend fun transform(input: Bitmap, size: coil.size.Size): Bitmap {
+        val scale = SMALL_PX.toFloat() / maxOf(input.width, input.height).coerceAtLeast(1)
+        val w = (input.width * scale).roundToInt().coerceAtLeast(1)
+        val h = (input.height * scale).roundToInt().coerceAtLeast(1)
+        val soft = if (input.config == Bitmap.Config.HARDWARE) input.copy(Bitmap.Config.ARGB_8888, false) else input
+        val small = Bitmap.createScaledBitmap(soft, w, h, true)
+        val pixels = IntArray(w * h)
+        small.getPixels(pixels, 0, w, 0, 0, w, h)
+        val tmp = IntArray(w * h)
+        repeat(PASSES) {
+            boxBlurPass(pixels, tmp, w, h, RADIUS, horizontal = true)
+            boxBlurPass(tmp, pixels, w, h, RADIUS, horizontal = false)
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
+        return out
+    }
+
+    /** Media móvil en una dirección con bordes replicados (sin halos oscuros en los extremos). */
+    private fun boxBlurPass(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int, horizontal: Boolean) {
+        val len = if (horizontal) w else h
+        val lines = if (horizontal) h else w
+        val window = 2 * r + 1
+        for (line in 0 until lines) {
+            fun idx(i: Int): Int {
+                val c = i.coerceIn(0, len - 1)
+                return if (horizontal) line * w + c else c * w + line
+            }
+            var a = 0; var rr = 0; var g = 0; var b = 0
+            for (i in -r..r) {
+                val p = src[idx(i)]
+                a += p ushr 24; rr += (p shr 16) and 0xFF; g += (p shr 8) and 0xFF; b += p and 0xFF
+            }
+            for (i in 0 until len) {
+                dst[idx(i)] = ((a / window) shl 24) or ((rr / window) shl 16) or ((g / window) shl 8) or (b / window)
+                val outP = src[idx(i - r)]
+                val inP = src[idx(i + r + 1)]
+                a += (inP ushr 24) - (outP ushr 24)
+                rr += ((inP shr 16) and 0xFF) - ((outP shr 16) and 0xFF)
+                g += ((inP shr 8) and 0xFF) - ((outP shr 8) and 0xFF)
+                b += (inP and 0xFF) - (outP and 0xFF)
+            }
         }
     }
 }
@@ -3657,14 +3793,11 @@ private fun FullScreenQueuePage(
             )
     ) {
         if (!item.artworkUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = item.artworkUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
+            BlurredArtworkBackdrop(
+                artworkUrl = item.artworkUrl,
                 modifier = Modifier
                     .fillMaxSize()
                     .scale(1.25f)
-                    .blur(90.dp)
             )
         }
         Box(
