@@ -106,6 +106,76 @@ class AppleMusicPlayerManager(
     /** Solicitud para la que ya se reintentó el motor nativo tras un error (evita bucles de reintento). */
     private var nativeRetriedRequest: PlayRequest? = null
     private var usingWebEngine = false
+    @Volatile
+    private var usingAtmosExoEngine = false
+    private var atmosExoFallbackRequest: PlayRequest? = null
+    private val atmosExoEngine: AtmosExoPlayerEngine by lazy {
+        AtmosExoPlayerEngine(
+            appContext = appContext,
+            mainHandler = mainHandler,
+            callbacks = object : AtmosExoPlayerEngine.Callbacks {
+                override fun onPlaybackUpdate(
+                    isPlaying: Boolean,
+                    isBuffering: Boolean,
+                    positionMs: Long,
+                    durationMs: Long,
+                    audioBadge: String?
+                ) {
+                    if (!usingAtmosExoEngine) return
+                    val nowMs = SystemClock.elapsedRealtime()
+                    _state.update {
+                        val cleanPos = filterStaleSeekPosition(positionMs, it.positionMs, nowMs)
+                        it.copy(
+                            isPlaying = isPlaying,
+                            isBuffering = isBuffering,
+                            positionMs = cleanPos,
+                            positionUpdatedAtElapsedMs = nowMs,
+                            durationMs = if (durationMs > 0L) durationMs else it.durationMs,
+                            usingWebPlayback = false,
+                            audioVariantBadge = audioBadge ?: it.audioVariantBadge
+                        )
+                    }
+                    runCatching { mediaSessionBridge.update(_state.value) }
+                }
+
+                override fun onTrackEnded() {
+                    if (!usingAtmosExoEngine) return
+                    val st = _state.value
+                    if (st.sleepTimerEndOfTrack) {
+                        _state.update { it.copy(sleepTimerRemainingMs = 0L, sleepTimerEndOfTrack = false) }
+                        finishSleepTimerPause(restoreVolumeAfterDelay = false)
+                        return
+                    }
+                    if (st.repeatMode == PlaybackRepeatMode.REPEAT_MODE_ONE) {
+                        atmosExoEngine.seekTo(0L)
+                        atmosExoEngine.setPlaying(true)
+                        return
+                    }
+                    val nextIdx = st.queuePosition + 1
+                    if (nextIdx in st.queueItems.indices) {
+                        playAtmosQueueIndex(nextIdx)
+                    } else if (st.repeatMode == PlaybackRepeatMode.REPEAT_MODE_ALL && st.queueItems.isNotEmpty()) {
+                        playAtmosQueueIndex(0)
+                    } else {
+                        _state.update { it.copy(isPlaying = false) }
+                        runCatching { mediaSessionBridge.update(_state.value) }
+                    }
+                }
+
+                override fun onFallbackRequired(reason: String) {
+                    if (!usingAtmosExoEngine) return
+                    Log.d(TAG, "AtmosExo fallback -> MusicKit Web: $reason")
+                    usingAtmosExoEngine = false
+                    val fb = atmosExoFallbackRequest ?: pendingRequest
+                    atmosExoFallbackRequest = null
+                    _state.update { it.copy(audioVariantBadge = null) }
+                    if (fb != null) {
+                        playViaWebMusicKit(fb)
+                    }
+                }
+            }
+        )
+    }
     private var fallbackVideoHost: ViewGroup? = null
     private var activeVideoHost: ViewGroup? = null
     private var videoNonceCounter = 0L
@@ -778,6 +848,13 @@ class AppleMusicPlayerManager(
             )
         }
 
+        // Detener cualquier pista previa de AtmosExoPlayerEngine antes de cambiar de canción
+        if (usingAtmosExoEngine) {
+            usingAtmosExoEngine = false
+            atmosExoFallbackRequest = null
+            atmosExoEngine.stop()
+        }
+
         // MediaPlayback-release-1.1.4.aar solo soporta canciones locales/catálogo con solidez; los videos
         // y las estaciones de radio van directo por MusicKit Web (Widevine + rápida respuesta + metadatos ID3).
         if (isVideoRequest || stationAsContext || containerType.contains("station")) {
@@ -788,8 +865,13 @@ class AppleMusicPlayerManager(
         }
 
         val creds = tokenManager.getCredentials()
-        // Dolby Atmos (E-AC-3 JOC) solo lo entrega el SDK nativo; MusicKit Web se limita a AAC.
-        // Se usa el nativo siempre que Atmos no esté en "No" y haya credenciales (nativas o de sesión web).
+        // Si no hay Developer Token nativo (.p8) pero el usuario quiere Dolby Atmos con sesión web,
+        // usar nuestro motor ExoPlayer + Widevine sobre enhancedHls (ec-3) con fallback automático a Web.
+        if (!creds.hasDeveloperToken && tryPlayViaAtmosExoEngine(request)) {
+            return
+        }
+
+        // Dolby Atmos (E-AC-3 JOC) solo lo entrega el SDK nativo o ExoPlayer Widevine; MusicKit Web se limita a AAC.
         val preferNative = shouldUseNativeEngine()
         if (preferNative) {
             // Detener por completo cualquier radio/canción previa en el WebView para que jamás se amontonen dos audios.
@@ -825,7 +907,125 @@ class AppleMusicPlayerManager(
         }
         runCatching { nativeController?.stop() }
         runCatching { nativeController?.pause() }
+        if (tryPlayViaAtmosExoEngine(request)) {
+            return
+        }
         playViaWebMusicKit(request)
+    }
+
+    private fun resolveNumericCatalogId(item: HomeItem): String? {
+        val cat = item.catalogId?.trim().orEmpty()
+        if (cat.isNotEmpty() && cat.all { it.isDigit() }) return cat
+        val id = item.id.trim()
+        if (id.isNotEmpty() && id.all { it.isDigit() }) return id
+        return null
+    }
+
+    private fun tryPlayViaAtmosExoEngine(request: PlayRequest): Boolean {
+        val st = _state.value
+        val creds = tokenManager.getCredentials()
+        val atmosEnabled = st.atmosMode != AtmosPreferenceMode.OFF &&
+            (st.dolbyCapabilities.isDolbyAtmosSupported || st.atmosMode == AtmosPreferenceMode.ALWAYS_ON)
+        if (!atmosEnabled) return false
+        if (effectiveTransitionMs() > 0L && st.atmosMode != AtmosPreferenceMode.ALWAYS_ON) return false
+
+        val devToken = creds.developerToken.ifBlank { creds.webDeveloperToken }
+        val userToken = creds.musicUserToken.ifBlank { creds.webUserToken }
+        if (devToken.isBlank() || userToken.isBlank()) return false
+
+        val catalogSongId = resolveNumericCatalogId(request.item) ?: return false
+        val sf = creds.storefront.ifBlank { "us" }
+
+        // Detener WebView y SDK nativo para que solo suene ExoPlayer Atmos
+        runCatching { nativeController?.stop() }
+        runCatching { nativeController?.pause() }
+        mainHandler.post { pendingWebQueueJs = null }
+        evalWebJs(
+            """
+            (function() {
+              try {
+                window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1;
+                window.__amSwitchingQueue = true;
+                window.__amUserPaused = true;
+                if (window.__amCancelCrossfade) window.__amCancelCrossfade(); if (window.__amFadeTimer) { clearInterval(window.__amFadeTimer); window.__amFadeTimer = null; }
+                var els = document.querySelectorAll('audio,video');
+                for (var i = 0; i < els.length; i++) { try { els[i].pause(); els[i].muted = true; } catch (e) {} }
+                var mk = window.MusicKit && MusicKit.getInstance && (window.__amGetMk ? window.__amGetMk() : MusicKit.getInstance());
+                if (mk) { try { mk.stop(); } catch (e) {} try { mk.pause(); } catch (e) {} }
+              } catch (e) {}
+            })();
+            """.trimIndent()
+        )
+
+        val queueSource = when {
+            request.preloadedTracks.isNotEmpty() -> request.preloadedTracks
+            else -> listOf(request.item)
+        }
+        val mappedQueue = queueSource.mapIndexed { idx, track ->
+            QueueTrackItem(
+                index = idx,
+                id = track.id,
+                catalogId = track.catalogId,
+                type = track.type,
+                title = track.title,
+                subtitle = track.subtitle,
+                artworkUrl = track.artworkUrl,
+                durationMs = 0L
+            )
+        }
+        val activeIdx = request.startIndex.coerceIn(0, (mappedQueue.size - 1).coerceAtLeast(0))
+
+        usingWebEngine = false
+        usingAtmosExoEngine = true
+        atmosExoFallbackRequest = request
+        val startSeek = pendingResumeSeekMs.takeIf { it > 0L } ?: 0L
+        pendingResumeSeekMs = -1L
+        _state.update {
+            it.copy(
+                usingWebPlayback = false,
+                isBuffering = true,
+                queueItems = if (mappedQueue.size > 1 || it.queueItems.isEmpty()) mappedQueue else it.queueItems,
+                queuePosition = if (mappedQueue.size > 1 || it.queueItems.isEmpty()) activeIdx else it.queuePosition
+            )
+        }
+        atmosExoEngine.playCatalogSong(
+            catalogSongId = catalogSongId,
+            storefront = sf,
+            developerToken = devToken,
+            userToken = userToken,
+            startPositionMs = startSeek
+        )
+        return true
+    }
+
+    private fun playAtmosQueueIndex(index: Int) {
+        val st = _state.value
+        val qItem = st.queueItems.getOrNull(index) ?: return
+        val nextHomeItem = HomeItem(
+            id = qItem.id,
+            catalogId = qItem.catalogId,
+            type = qItem.type,
+            title = qItem.title,
+            subtitle = qItem.subtitle,
+            artworkUrl = qItem.artworkUrl
+        )
+        val preloaded = st.queueItems.map { qi ->
+            HomeItem(
+                id = qi.id,
+                catalogId = qi.catalogId,
+                type = qi.type,
+                title = qi.title,
+                subtitle = qi.subtitle,
+                artworkUrl = qi.artworkUrl
+            )
+        }
+        playItem(
+            item = nextHomeItem,
+            container = pendingRequest?.container,
+            startIndex = index,
+            shuffle = st.shuffleEnabled,
+            preloadedTracks = preloaded
+        )
     }
 
     private fun prepareNative(ctrl: MediaPlayerController, req: PlayRequest): Boolean {
@@ -895,6 +1095,10 @@ class AppleMusicPlayerManager(
         lastPlayPauseToggleAtMs = SystemClock.elapsedRealtime()
         _state.update { it.copy(isPlaying = nextPlaying) }
         runCatching { mediaSessionBridge.update(_state.value) }
+        if (usingAtmosExoEngine) {
+            atmosExoEngine.setPlaying(nextPlaying)
+            return
+        }
         if (usingWebEngine) {
             val isStation = _state.value.currentItem?.let {
                 it.type.contains("station", ignoreCase = true) || it.id.startsWith("ra.")
@@ -1086,6 +1290,9 @@ class AppleMusicPlayerManager(
                 """.trimIndent()
             )
         }
+        if (usingAtmosExoEngine) {
+            atmosExoEngine.setPlaying(false)
+        }
         nativeController?.let { ctrl ->
             runCatching { if (ctrl.playbackState == PlaybackState.PLAYING || ctrl.isBuffering) ctrl.pause() }
         }
@@ -1095,6 +1302,16 @@ class AppleMusicPlayerManager(
     fun skipNext() {
         nativeFader.cancelAndRestore()
         lastPreCueTrackKey = null
+        if (usingAtmosExoEngine) {
+            val st = _state.value
+            val nextIdx = st.queuePosition + 1
+            if (nextIdx in st.queueItems.indices) {
+                playAtmosQueueIndex(nextIdx)
+            } else if (st.repeatMode == PlaybackRepeatMode.REPEAT_MODE_ALL && st.queueItems.isNotEmpty()) {
+                playAtmosQueueIndex(0)
+            }
+            return
+        }
         if (usingWebEngine) {
             evalWebJs(
                 """
@@ -1118,6 +1335,20 @@ class AppleMusicPlayerManager(
     fun skipPrevious() {
         nativeFader.cancelAndRestore()
         lastPreCueTrackKey = null
+        if (usingAtmosExoEngine) {
+            val st = _state.value
+            if (st.positionMs > 3_000L) {
+                atmosExoEngine.seekTo(0L)
+            } else {
+                val prevIdx = st.queuePosition - 1
+                if (prevIdx in st.queueItems.indices) {
+                    playAtmosQueueIndex(prevIdx)
+                } else {
+                    atmosExoEngine.seekTo(0L)
+                }
+            }
+            return
+        }
         if (usingWebEngine) {
             evalWebJs(
                 """
@@ -1162,6 +1393,10 @@ class AppleMusicPlayerManager(
                 positionUpdatedAtElapsedMs = nowMs,
                 isTransitioning = false
             )
+        }
+        if (usingAtmosExoEngine) {
+            atmosExoEngine.seekTo(clamped)
+            return
         }
         if (usingWebEngine) {
             val sec = clamped / 1000.0
@@ -1310,6 +1545,10 @@ class AppleMusicPlayerManager(
         if (index < 0) return
         userIntentPlaying = true
         nativeFader.cancelAndRestore()
+        if (usingAtmosExoEngine) {
+            playAtmosQueueIndex(index)
+            return
+        }
         if (usingWebEngine) {
             evalWebJs(
                 """
@@ -1524,6 +1763,10 @@ class AppleMusicPlayerManager(
     fun release() {
         nativeFader.cancelAndRestore()
         mainHandler.removeCallbacks(progressTicker)
+        if (usingAtmosExoEngine) {
+            usingAtmosExoEngine = false
+            atmosExoEngine.release()
+        }
         mediaSessionBridge.release()
         nativeController?.removeListener(nativeListener)
         nativeController?.release()

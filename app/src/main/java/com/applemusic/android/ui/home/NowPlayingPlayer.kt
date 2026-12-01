@@ -618,10 +618,11 @@ fun ExpandedNowPlayingScreen(
     LaunchedEffect(item.id, item.catalogId) {
         songAudioTraits = loadAudioTraits(item)
     }
-    val effectiveAudioBadge = remember(playback.audioVariantBadge, songAudioTraits, playback.atmosMode, playback.dolbyCapabilities) {
+    val effectiveAudioBadge = remember(playback.audioVariantBadge, playback.usingWebPlayback, songAudioTraits, playback.atmosMode, playback.dolbyCapabilities) {
         when {
             !playback.audioVariantBadge.isNullOrBlank() -> playback.audioVariantBadge
-            playback.atmosMode != AtmosPreferenceMode.OFF &&
+            !playback.usingWebPlayback &&
+                playback.atmosMode != AtmosPreferenceMode.OFF &&
                 (playback.dolbyCapabilities.isDolbyAtmosSupported || playback.atmosMode == AtmosPreferenceMode.ALWAYS_ON) &&
                 songAudioTraits.any { it.contains("Atmos", ignoreCase = true) || it.contains("espacial", ignoreCase = true) } ->
                 "Dolby Atmos"
