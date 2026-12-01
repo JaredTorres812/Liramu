@@ -1015,11 +1015,81 @@ class HomeRepository(
                 )
             }
 
-        merged.map { sec ->
+        val enriched = merged.map { sec ->
             if (sec.id == "search_artists" || sec.id == "search_library-artists") {
                 sec.copy(items = enrichArtistsArtwork(sec.items, sf, localeTag))
             } else sec
         }
+
+        // Búsqueda por letra: si el usuario buscó una frase (2+ palabras) y las canciones top no traen
+        // lyricSnippet desde AMP, buscamos la línea exacta coincidente en las letras oficiales de Apple Music.
+        val queryWords = normalizeForLyricMatch(trimmed).split(' ').filter { it.length >= 2 }
+        if (queryWords.size < 2) return@coroutineScope enriched
+
+        val candidateSongs = enriched
+            .filter { it.id == "search_top" || it.id == "search_topResults" || it.id == "search_songs" }
+            .flatMap { it.items }
+            .filter { it.type.contains("song", ignoreCase = true) && it.lyricSnippet.isNullOrBlank() }
+            .distinctBy { it.id }
+            .filter { !normalizeForLyricMatch(it.title).contains(normalizeForLyricMatch(trimmed)) }
+            .take(4)
+
+        if (candidateSongs.isEmpty()) return@coroutineScope enriched
+
+        val matchedSnippets = candidateSongs.map { song ->
+            async {
+                val lyrics = runCatching { loadLyrics(song) }.getOrNull() ?: return@async null
+                val matchedLine = findMatchingLyricLine(lyrics, trimmed, queryWords) ?: return@async null
+                song.id to matchedLine
+            }
+        }.awaitAll().filterNotNull().toMap()
+
+        if (matchedSnippets.isEmpty()) return@coroutineScope enriched
+
+        enriched.map { sec ->
+            sec.copy(
+                items = sec.items.map { item ->
+                    val snip = matchedSnippets[item.id]
+                    if (snip != null && item.lyricSnippet.isNullOrBlank()) item.copy(lyricSnippet = snip) else item
+                }
+            )
+        }
+    }
+
+    private fun normalizeForLyricMatch(raw: String): String =
+        java.text.Normalizer.normalize(raw.lowercase(Locale.ROOT), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    private fun findMatchingLyricLine(lyrics: SongLyrics, rawQuery: String, queryWords: List<String>): String? {
+        val normQuery = normalizeForLyricMatch(rawQuery)
+        if (normQuery.isBlank()) return null
+        // 1. Coincidencia exacta de la frase dentro de una línea
+        lyrics.lines.firstOrNull { line ->
+            normalizeForLyricMatch(line.text).contains(normQuery)
+        }?.let { return it.text }
+        // 2. Coincidencia exacta cruzando 2 líneas consecutivas
+        for (i in 0 until lyrics.lines.lastIndex) {
+            val pairText = "${lyrics.lines[i].text} / ${lyrics.lines[i + 1].text}"
+            if (normalizeForLyricMatch(pairText).contains(normQuery)) {
+                return pairText
+            }
+        }
+        // 3. Mejor línea que contenga la mayoría de las palabras buscadas
+        var bestLine: String? = null
+        var bestScore = 0
+        val minHits = (queryWords.size * 0.6f).toInt().coerceAtLeast(2)
+        for (line in lyrics.lines) {
+            val normLine = normalizeForLyricMatch(line.text)
+            val hits = queryWords.count { w -> normLine.contains(w) }
+            if (hits >= minHits && hits > bestScore) {
+                bestScore = hits
+                bestLine = line.text
+            }
+        }
+        return bestLine
     }
 
     suspend fun searchLibrary(term: String): List<HomeSection> {

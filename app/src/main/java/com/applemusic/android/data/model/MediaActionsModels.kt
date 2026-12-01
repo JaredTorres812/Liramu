@@ -215,6 +215,8 @@ object TtmlLyricsParser {
         val timingDisabled = timingMode == "none"
 
         val songwriters = mutableListOf<String>()
+        val transliterationByKey = mutableMapOf<String, String>()
+        val translationByKey = mutableMapOf<String, String>()
         val swNodes = doc.getElementsByTagName("*")
         for (i in 0 until swNodes.length) {
             val el = swNodes.item(i) as? Element ?: continue
@@ -222,6 +224,28 @@ object TtmlLyricsParser {
             if (local == "songwriter") {
                 val txt = el.textContent?.trim().orEmpty()
                 if (txt.isNotEmpty() && txt !in songwriters) songwriters += txt
+            } else if (local == "transliteration") {
+                val textNodes = el.getElementsByTagName("*")
+                for (j in 0 until textNodes.length) {
+                    val tEl = textNodes.item(j) as? Element ?: continue
+                    if (!tEl.tagName.substringAfter(':').equals("text", ignoreCase = true)) continue
+                    val forKey = tEl.attrAny("for")?.trim().orEmpty()
+                    val rom = tEl.textContent?.replace(Regex("[\\r\\n\\t]+"), " ")?.trim().orEmpty()
+                    if (forKey.isNotEmpty() && rom.isNotEmpty() && !transliterationByKey.containsKey(forKey)) {
+                        transliterationByKey[forKey] = rom
+                    }
+                }
+            } else if (local == "translation") {
+                val textNodes = el.getElementsByTagName("*")
+                for (j in 0 until textNodes.length) {
+                    val tEl = textNodes.item(j) as? Element ?: continue
+                    if (!tEl.tagName.substringAfter(':').equals("text", ignoreCase = true)) continue
+                    val forKey = tEl.attrAny("for")?.trim().orEmpty()
+                    val tr = tEl.textContent?.replace(Regex("[\\r\\n\\t]+"), " ")?.trim().orEmpty()
+                    if (forKey.isNotEmpty() && tr.isNotEmpty() && !translationByKey.containsKey(forKey)) {
+                        translationByKey[forKey] = tr
+                    }
+                }
             }
         }
 
@@ -366,6 +390,10 @@ object TtmlLyricsParser {
             val effectiveBgText = if (cleanText.isNotEmpty()) cleanBgText else null
             val effectiveBgWords = if (cleanText.isNotEmpty()) bgWords else emptyList()
 
+            val pKey = el.attrAny("itunes:key", "key")?.trim().orEmpty()
+            val finalTranslation = cleanTranslation ?: pKey.takeIf { it.isNotEmpty() }?.let { translationByKey[it] }
+            val finalRomanization = cleanRomanization ?: pKey.takeIf { it.isNotEmpty() }?.let { transliterationByKey[it] }
+
             val startMs = (rawPStart ?: effectiveWords.firstOrNull()?.startMs ?: effectiveBgWords.firstOrNull()?.startMs ?: 0L).coerceAtLeast(0L)
             val endMs = (rawPEnd ?: effectiveWords.lastOrNull()?.endMs ?: effectiveBgWords.lastOrNull()?.endMs ?: (startMs + 4000L)).coerceAtLeast(startMs)
             lines += LyricLine(
@@ -378,8 +406,8 @@ object TtmlLyricsParser {
                 isSecondaryAgent = isSecondary,
                 backgroundText = effectiveBgText,
                 backgroundWords = effectiveBgWords,
-                translation = cleanTranslation,
-                romanization = cleanRomanization
+                translation = finalTranslation,
+                romanization = finalRomanization
             )
         }
 

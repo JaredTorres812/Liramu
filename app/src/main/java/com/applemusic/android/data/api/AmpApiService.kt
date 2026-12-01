@@ -621,6 +621,7 @@ interface AmpApiService {
     suspend fun getSyllableLyricsRaw(
         @Path("storefront") storefront: String,
         @Path("id") songId: String,
+        @Query("extend") extend: String = "ttmlLocalizations",
         @Query("l") locale: String? = null
     ): ResponseBody
 
@@ -628,6 +629,7 @@ interface AmpApiService {
     suspend fun getLyricsRaw(
         @Path("storefront") storefront: String,
         @Path("id") songId: String,
+        @Query("extend") extend: String = "ttmlLocalizations",
         @Query("l") locale: String? = null
     ): ResponseBody
 

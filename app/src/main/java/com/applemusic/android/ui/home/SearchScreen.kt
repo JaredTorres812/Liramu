@@ -1033,6 +1033,17 @@ private fun SearchTopResultCard(
                     )
                 }
 
+                if (!item.lyricSnippet.isNullOrBlank()) {
+                    Text(
+                        text = "♪ «${item.lyricSnippet}»",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                        color = onCard.copy(alpha = 0.85f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(2.dp))
 
                 Surface(

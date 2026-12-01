@@ -2676,7 +2676,26 @@ private fun FullScreenLyricsPage(
     val targetLangCode = appStrings.langCode
     var showTranslation by remember(item.id) { mutableStateOf(false) }
     var showPronunciation by remember(item.id) { mutableStateOf(false) }
-    val hasRomanization = remember(lyrics) { lyrics?.lines?.any { !it.romanization.isNullOrBlank() } == true }
+    val hasRomanization = remember(lyrics) {
+        lyrics?.lines?.any { !it.romanization.isNullOrBlank() } == true ||
+            lyrics?.lines?.any { line -> line.text.any { ch -> ch.code > 0x024F && Character.isLetter(ch) } } == true
+    }
+    val autoRomanizations = remember(lyrics, showPronunciation) {
+        if (!showPronunciation || lyrics == null) {
+            null
+        } else if (lyrics.lines.any { !it.romanization.isNullOrBlank() }) {
+            null
+        } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            runCatching {
+                val tr = android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII")
+                lyrics.lines.map { l ->
+                    if (l.text.any { ch -> ch.code > 0x024F && Character.isLetter(ch) }) {
+                        tr.transliterate(l.text).trim()
+                    } else ""
+                }
+            }.getOrNull()
+        } else null
+    }
     var isTranslating by remember(item.id) { mutableStateOf(false) }
     var autoTranslations by remember(item.id, targetLangCode) { mutableStateOf<List<String>?>(null) }
 
@@ -3091,6 +3110,7 @@ private fun FullScreenLyricsPage(
                                 } else null
                                 val romanizedLine = if (showPronunciation) {
                                     line.romanization?.takeIf { it.isNotBlank() }
+                                        ?: autoRomanizations?.getOrNull(idx)?.takeIf { it.isNotBlank() }
                                 } else null
                                 LyricLineItem(
                                     idx = idx,
