@@ -3256,18 +3256,20 @@ private fun LyricLineItem(
     val alignEnd = line.isSecondaryAgent
     val textAlign = if (alignEnd) TextAlign.End else TextAlign.Start
 
+    // Contraste progresivo fiel a Apple Music: líneas inactivas tenues para que la palabra cantada brille con fuerza
     val targetAlpha = when {
         !synced -> 0.92f
         isCurrent -> 1f
-        isUserBrowsing -> 0.72f
-        isPast -> 0.30f
-        distance == 1 -> 0.48f
-        else -> 0.34f
+        isUserBrowsing -> 0.68f
+        isPast -> 0.20f
+        distance == 1 -> 0.30f
+        distance == 2 -> 0.23f
+        else -> 0.17f
     }
     val targetScale = if (!synced || isCurrent || isUserBrowsing) 1f else 0.95f
     val alphaState = animateFloatAsState(
         targetValue = targetAlpha,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "am_lyric_alpha"
     )
     val scaleState = animateFloatAsState(
@@ -3304,7 +3306,7 @@ private fun LyricLineItem(
             LyricSweepText(
                 words = line.words,
                 positionProvider = positionProvider,
-                dimColor = Color.White.copy(alpha = 0.34f),
+                dimColor = Color.White.copy(alpha = 0.28f),
                 litColor = Color.White,
                 fontSize = 29.sp,
                 lineHeight = 37.sp,
@@ -3323,9 +3325,9 @@ private fun LyricLineItem(
                 style = if (isCurrent) {
                     androidx.compose.ui.text.TextStyle(
                         shadow = androidx.compose.ui.graphics.Shadow(
-                            color = Color.White.copy(alpha = 0.72f),
+                            color = Color.White.copy(alpha = 0.42f),
                             offset = Offset.Zero,
-                            blurRadius = 24f
+                            blurRadius = 14f
                         )
                     )
                 } else {
@@ -3343,7 +3345,7 @@ private fun LyricLineItem(
                 LyricSweepText(
                     words = romanizedWords,
                     positionProvider = positionProvider,
-                    dimColor = Color.White.copy(alpha = 0.36f),
+                    dimColor = Color.White.copy(alpha = 0.30f),
                     litColor = Color.White,
                     fontSize = 17.sp,
                     lineHeight = 23.sp,
@@ -3519,11 +3521,12 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLyricSweepOverl
 ) {
     val total = layout.layoutInput.text.length
     if (total == 0 || litChars <= 0f) return
-    val slack = featherPx * 2.2f
+    val slack = featherPx * 2.0f
+    // Resplandor limpio y contenido estilo Apple Music Sing (blanco nítido, sin neblina borrosa)
     val glowShadow = androidx.compose.ui.graphics.Shadow(
-        color = litColor.copy(alpha = (litColor.alpha * 0.78f).coerceIn(0f, 1f)),
+        color = litColor.copy(alpha = (litColor.alpha * 0.42f).coerceIn(0f, 1f)),
         offset = Offset.Zero,
-        blurRadius = (featherPx * 1.05f).coerceIn(14f, 36f)
+        blurRadius = (featherPx * 0.55f).coerceIn(8f, 16f)
     )
     if (litChars >= total) {
         drawText(layout, color = litColor, shadow = glowShadow)
