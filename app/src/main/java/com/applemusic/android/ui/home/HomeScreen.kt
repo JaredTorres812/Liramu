@@ -278,68 +278,76 @@ internal fun MediaNavigationDialogs(
     loadSocialProfile: suspend (String) -> SocialProfileDetail? = { null },
     loadEditorialSubpage: suspend (HomeItem) -> List<HomeSection> = { emptyList() }
 ) {
-    val topEntry = nav.pageStack.lastOrNull() ?: return
-    androidx.compose.runtime.key(topEntry.key) {
-        when (topEntry) {
-            is MediaNavEntry.EditorialSubpage -> {
-                EditorialBrowseDialog(
-                    seed = topEntry.seed,
-                    loadSubpage = loadEditorialSubpage,
-                    onDismiss = nav::pop,
-                    onSeeAllClick = { sec -> nav.activeDetailSection = sec },
-                    onItemClick = { next -> nav.routeItem(next) },
-                    onFriendBadgeClick = nav::openFriendBadge
-                )
-            }
+    val stack = nav.pageStack
+    if (stack.isEmpty()) return
+    Box(modifier = Modifier.fillMaxSize()) {
+        stack.forEachIndexed { index, entry ->
+            val isTop = index == stack.lastIndex
+            androidx.compose.runtime.key(entry.key) {
+                androidx.compose.runtime.CompositionLocalProvider(LocalIsTopNavPage provides isTop) {
+                    when (entry) {
+                        is MediaNavEntry.EditorialSubpage -> {
+                            EditorialBrowseDialog(
+                                seed = entry.seed,
+                                loadSubpage = loadEditorialSubpage,
+                                onDismiss = nav::pop,
+                                onSeeAllClick = { sec -> nav.activeDetailSection = sec },
+                                onItemClick = { next -> nav.routeItem(next) },
+                                onFriendBadgeClick = nav::openFriendBadge
+                            )
+                        }
 
-            is MediaNavEntry.SectionDetail -> {
-                SectionDetailDialog(
-                    section = topEntry.section,
-                    loadFullSection = loadFullSection,
-                    onDismiss = nav::pop,
-                    onItemClick = { item -> nav.routeItem(item) },
-                    onPlayClick = { item, shuffle -> onPlayItem(item, item, 0, shuffle) },
-                    onFriendBadgeClick = nav::openFriendBadge
-                )
-            }
+                        is MediaNavEntry.SectionDetail -> {
+                            SectionDetailDialog(
+                                section = entry.section,
+                                loadFullSection = loadFullSection,
+                                onDismiss = nav::pop,
+                                onItemClick = { item -> nav.routeItem(item) },
+                                onPlayClick = { item, shuffle -> onPlayItem(item, item, 0, shuffle) },
+                                onFriendBadgeClick = nav::openFriendBadge
+                            )
+                        }
 
-            is MediaNavEntry.Collection -> {
-                AlbumDetailDialog(
-                    seed = topEntry.seed,
-                    loadDetail = loadMediaDetail,
-                    onDismiss = nav::pop,
-                    onPlay = onPlayItem,
-                    onNavigateItem = { next -> nav.routeItem(next) },
-                    onOpenReplay = { nav.showReplayDialog = true }
-                )
-            }
+                        is MediaNavEntry.Collection -> {
+                            AlbumDetailDialog(
+                                seed = entry.seed,
+                                loadDetail = loadMediaDetail,
+                                onDismiss = nav::pop,
+                                onPlay = onPlayItem,
+                                onNavigateItem = { next -> nav.routeItem(next) },
+                                onOpenReplay = { nav.showReplayDialog = true }
+                            )
+                        }
 
-            is MediaNavEntry.Artist -> {
-                ArtistDetailDialog(
-                    seed = topEntry.seed,
-                    loadArtist = loadArtist,
-                    onDismiss = nav::pop,
-                    onNavigateItem = { next -> nav.routeItem(next) },
-                    onPlay = { item -> onPlayItem(item, null, 0, false) }
-                )
-            }
+                        is MediaNavEntry.Artist -> {
+                            ArtistDetailDialog(
+                                seed = entry.seed,
+                                loadArtist = loadArtist,
+                                onDismiss = nav::pop,
+                                onNavigateItem = { next -> nav.routeItem(next) },
+                                onPlay = { item -> onPlayItem(item, null, 0, false) }
+                            )
+                        }
 
-            is MediaNavEntry.SocialProfile -> {
-                SocialProfileDialog(
-                    seed = topEntry.seed,
-                    loadProfile = loadSocialProfile,
-                    onDismiss = nav::pop,
-                    onNavigateItem = { next -> nav.routeItem(next) }
-                )
-            }
+                        is MediaNavEntry.SocialProfile -> {
+                            SocialProfileDialog(
+                                seed = entry.seed,
+                                loadProfile = loadSocialProfile,
+                                onDismiss = nav::pop,
+                                onNavigateItem = { next -> nav.routeItem(next) }
+                            )
+                        }
 
-            is MediaNavEntry.Replay -> {
-                ReplayDetailDialog(
-                    loadReplay = loadReplay,
-                    onDismiss = nav::pop,
-                    onNavigateItem = { next -> nav.routeItem(next) },
-                    onPlay = { item -> onPlayItem(item, null, 0, false) }
-                )
+                        is MediaNavEntry.Replay -> {
+                            ReplayDetailDialog(
+                                loadReplay = loadReplay,
+                                onDismiss = nav::pop,
+                                onNavigateItem = { next -> nav.routeItem(next) },
+                                onPlay = { item -> onPlayItem(item, null, 0, false) }
+                            )
+                        }
+                    }
+                }
             }
         }
     }

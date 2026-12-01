@@ -209,9 +209,31 @@ interface AmpApiService {
         @Path("storefront") storefront: String,
         @Path("id") profileId: String,
         @Query("include") include: String = "shared-playlists,followers,following",
+        @Query("views") views: String = "followers,following,shared-playlists,recently-played",
         @Query("art[url]") artUrl: String = "c,f",
         @Query("extend") extend: String = "topGenreNames",
-        @Query("l") locale: String? = null
+        @Query("l") locale: String? = null,
+        @Query("platform") platform: String = "web"
+    ): ResponseBody
+
+    @GET("v1/social/{storefront}/social-profiles/{id}/followers")
+    suspend fun getSocialProfileFollowersRaw(
+        @Path("storefront") storefront: String,
+        @Path("id") profileId: String,
+        @Query("limit") limit: Int = 100,
+        @Query("art[url]") artUrl: String = "c,f",
+        @Query("l") locale: String? = null,
+        @Query("platform") platform: String = "web"
+    ): ResponseBody
+
+    @GET("v1/social/{storefront}/social-profiles/{id}/following")
+    suspend fun getSocialProfileFollowingRaw(
+        @Path("storefront") storefront: String,
+        @Path("id") profileId: String,
+        @Query("limit") limit: Int = 100,
+        @Query("art[url]") artUrl: String = "c,f",
+        @Query("l") locale: String? = null,
+        @Query("platform") platform: String = "web"
     ): ResponseBody
 
     /** Respaldo editorial de Explorar/Inicio/Novedades. */
@@ -538,7 +560,24 @@ interface AmpApiService {
     @GET("v1/me/social/profile")
     suspend fun getMySocialProfileRaw(
         @Query("include") include: String = "followers,following,shared-playlists",
+        @Query("views") views: String = "followers,following,shared-playlists",
         @Query("extend") extend: String = "topGenreNames",
+        @Query("art[url]") artUrl: String = "c,f",
+        @Query("l") locale: String? = null,
+        @Query("platform") platform: String = "web"
+    ): ResponseBody
+
+    @GET("v1/me/social/profile/followers")
+    suspend fun getMySocialFollowersRaw(
+        @Query("limit") limit: Int = 100,
+        @Query("art[url]") artUrl: String = "c,f",
+        @Query("l") locale: String? = null,
+        @Query("platform") platform: String = "web"
+    ): ResponseBody
+
+    @GET("v1/me/social/profile/following")
+    suspend fun getMySocialFollowingRaw(
+        @Query("limit") limit: Int = 100,
         @Query("art[url]") artUrl: String = "c,f",
         @Query("l") locale: String? = null,
         @Query("platform") platform: String = "web"

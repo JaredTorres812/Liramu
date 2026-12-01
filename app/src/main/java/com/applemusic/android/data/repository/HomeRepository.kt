@@ -1371,12 +1371,24 @@ class HomeRepository(
     /** Carga el perfil social propio ("me") o de un amigo (foto, @handle, seguidores, siguiendo, escuchando y playlists). */
     suspend fun loadSocialProfile(profileId: String): SocialProfileDetail? = coroutineScope {
         val creds = tokenManager.getCredentials()
+        val sf = creds.storefront.ifBlank { DEFAULT_STOREFRONT }
+        val loc = locale()
         if (profileId == "me") {
             val profileDef = async {
                 runCatching {
-                    ampApiService.getMySocialProfileRaw(locale = locale()).string()
+                    ampApiService.getMySocialProfileRaw(locale = loc).string()
                 }.onFailure { Log.w(TAG, "my social profile error", it) }.getOrNull()
                     ?.let { SocialProfileDetail.parseMyProfileDetail(it) }
+            }
+            val followersDef = async {
+                runCatching {
+                    ampApiService.getMySocialFollowersRaw(locale = loc).string()
+                }.getOrNull()?.let { SocialProfileDetail.parseProfileList(it) }.orEmpty()
+            }
+            val followingDef = async {
+                runCatching {
+                    ampApiService.getMySocialFollowingRaw(locale = loc).string()
+                }.getOrNull()?.let { SocialProfileDetail.parseProfileList(it) }.orEmpty()
             }
             val recentDef = async {
                 runCatching { loadListeningHistory() }.getOrDefault(emptyList())
@@ -1392,17 +1404,54 @@ class HomeRepository(
                 topGenres = emptyList(),
                 sharedPlaylists = emptyList()
             )
+            var followers = base.followers.ifEmpty { followersDef.await() }
+            var following = base.following.ifEmpty { followingDef.await() }
+            // Respaldo: si el perfil devolvió un ID real (ej. "ppl.xxx") y las rutas `/me/` vinieron vacías, consultar por ID.
+            val realId = base.id.takeIf { it.isNotBlank() && it != "me" }
+            if (realId != null && (followers.isEmpty() || following.isEmpty())) {
+                val f1 = if (followers.isEmpty()) async {
+                    runCatching {
+                        ampApiService.getSocialProfileFollowersRaw(sf, realId, locale = loc).string()
+                    }.getOrNull()?.let { SocialProfileDetail.parseProfileList(it) }.orEmpty()
+                } else null
+                val f2 = if (following.isEmpty()) async {
+                    runCatching {
+                        ampApiService.getSocialProfileFollowingRaw(sf, realId, locale = loc).string()
+                    }.getOrNull()?.let { SocialProfileDetail.parseProfileList(it) }.orEmpty()
+                } else null
+                if (f1 != null) followers = f1.await()
+                if (f2 != null) following = f2.await()
+            }
             val recent = recentDef.await()
             val playlists = base.sharedPlaylists.ifEmpty { playlistsDef.await() }
             return@coroutineScope base.copy(
                 sharedPlaylists = playlists,
+                followers = followers,
+                following = following,
                 listeningTo = base.listeningTo.ifEmpty { recent }
             )
         }
-        val body = runCatching {
-            ampApiService.getSocialProfileRaw(creds.storefront, profileId, locale = locale()).string()
-        }.onFailure { Log.w(TAG, "social profile error", it) }.getOrNull() ?: return@coroutineScope null
-        SocialProfileDetail.parse(body)
+        val profileDef = async {
+            runCatching {
+                ampApiService.getSocialProfileRaw(sf, profileId, locale = loc).string()
+            }.onFailure { Log.w(TAG, "social profile error", it) }.getOrNull()
+                ?.let { SocialProfileDetail.parse(it) }
+        }
+        val followersDef = async {
+            runCatching {
+                ampApiService.getSocialProfileFollowersRaw(sf, profileId, locale = loc).string()
+            }.getOrNull()?.let { SocialProfileDetail.parseProfileList(it) }.orEmpty()
+        }
+        val followingDef = async {
+            runCatching {
+                ampApiService.getSocialProfileFollowingRaw(sf, profileId, locale = loc).string()
+            }.getOrNull()?.let { SocialProfileDetail.parseProfileList(it) }.orEmpty()
+        }
+        val base = profileDef.await() ?: return@coroutineScope null
+        base.copy(
+            followers = base.followers.ifEmpty { followersDef.await() },
+            following = base.following.ifEmpty { followingDef.await() }
+        )
     }
 
     // -----------------------------------------------------------------------------------------

@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -78,6 +79,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LocalContentColor
@@ -133,12 +135,15 @@ private val ReplayMuted = Color(0xFFB3B3BC)
 /**
  * Contenedor de subpágina integrada dentro de la pestaña actual (respeta la barra de navegación y minireproductor inferiores).
  */
+internal val LocalIsTopNavPage = androidx.compose.runtime.compositionLocalOf { true }
+
 @Composable
 internal fun InAppPageContainer(
     onBack: () -> Unit,
     content: @Composable BoxScope.() -> Unit
 ) {
-    BackHandler(onBack = onBack)
+    val isTop = LocalIsTopNavPage.current
+    BackHandler(enabled = isTop, onBack = onBack)
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1547,6 +1552,9 @@ fun SocialProfileDialog(
 ) {
     var profile by remember(seed.id) { mutableStateOf<SocialProfileDetail?>(null) }
     var loading by remember(seed.id) { mutableStateOf(true) }
+    var peopleSheetTitle by remember(seed.id) { mutableStateOf<String?>(null) }
+    var peopleSheetItems by remember(seed.id) { mutableStateOf<List<HomeItem>>(emptyList()) }
+
     LaunchedEffect(seed.id) {
         profile = loadProfile(seed.id)
         loading = false
@@ -1597,14 +1605,26 @@ fun SocialProfileDialog(
                         current.handle?.takeIf { it.isNotBlank() }?.let { h ->
                             Text("@${h.removePrefix("@")}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (current.followers.isNotEmpty() || current.following.isNotEmpty()) {
+                        if (seed.id == "me" || current.followers.isNotEmpty() || current.following.isNotEmpty()) {
                             Spacer(Modifier.height(4.dp))
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (current.followers.isNotEmpty()) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    onClick = {
+                                        if (current.followers.isNotEmpty()) {
+                                            peopleSheetTitle = "Seguidores"
+                                            peopleSheetItems = current.followers
+                                        }
+                                    }
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                                    ) {
                                         Text(
                                             text = "${current.followers.size}",
                                             style = MaterialTheme.typography.titleMedium,
@@ -1617,8 +1637,20 @@ fun SocialProfileDialog(
                                         )
                                     }
                                 }
-                                if (current.following.isNotEmpty()) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    onClick = {
+                                        if (current.following.isNotEmpty()) {
+                                            peopleSheetTitle = "Siguiendo"
+                                            peopleSheetItems = current.following
+                                        }
+                                    }
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                                    ) {
                                         Text(
                                             text = "${current.following.size}",
                                             style = MaterialTheme.typography.titleMedium,
@@ -1663,13 +1695,29 @@ fun SocialProfileDialog(
 
                 if (current.following.isNotEmpty()) {
                     item {
-                        DetailCarouselRow("Siguiendo", current.following, onNavigateItem)
+                        SocialFriendCarouselRow(
+                            title = "Siguiendo",
+                            friends = current.following,
+                            onFriendClick = onNavigateItem,
+                            onSeeAllClick = {
+                                peopleSheetTitle = "Siguiendo"
+                                peopleSheetItems = current.following
+                            }
+                        )
                     }
                 }
 
                 if (current.followers.isNotEmpty()) {
                     item {
-                        DetailCarouselRow("Seguidores", current.followers, onNavigateItem)
+                        SocialFriendCarouselRow(
+                            title = "Seguidores",
+                            friends = current.followers,
+                            onFriendClick = onNavigateItem,
+                            onSeeAllClick = {
+                                peopleSheetTitle = "Seguidores"
+                                peopleSheetItems = current.followers
+                            }
+                        )
                     }
                 }
 
@@ -1728,6 +1776,158 @@ fun SocialProfileDialog(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp)
                 )
+            }
+        }
+    }
+
+    val sheetTitle = peopleSheetTitle
+    if (sheetTitle != null) {
+        ModalBottomSheet(
+            onDismissRequest = { peopleSheetTitle = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 18.dp)
+            ) {
+                Text(
+                    text = "$sheetTitle (${peopleSheetItems.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(peopleSheetItems, key = { "friend_${it.id}" }) { friend ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    peopleSheetTitle = null
+                                    onNavigateItem(friend)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            ArtworkBox(
+                                artworkUrl = friend.artworkUrl,
+                                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), CircleShape)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = friend.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (friend.subtitle.isNotBlank()) {
+                                    Text(
+                                        text = friend.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SocialFriendCarouselRow(
+    title: String,
+    friends: List<HomeItem>,
+    onFriendClick: (HomeItem) -> Unit,
+    onSeeAllClick: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onSeeAllClick)
+                .padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = "Ver todo",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            items(friends.take(25), key = { "soc_row_${it.id}" }) { friend ->
+                Column(
+                    modifier = Modifier
+                        .width(92.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onFriendClick(friend) }
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ArtworkBox(
+                        artworkUrl = friend.artworkUrl,
+                        fallbackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(82.dp)
+                            .clip(CircleShape)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), CircleShape)
+                    )
+                    Text(
+                        text = friend.title,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                    if (friend.subtitle.isNotBlank()) {
+                        Text(
+                            text = friend.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
             }
         }
     }

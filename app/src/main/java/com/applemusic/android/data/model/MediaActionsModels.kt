@@ -388,22 +388,36 @@ object TtmlLyricsParser {
         return null
     }
 
-    /** Extrae `attributes.ttml` o `attributes.playParams` de una respuesta JSON de `/syllable-lyrics`, `/lyrics` o `?include=lyrics`. */
+    /** Extrae `attributes.ttml` o `attributes.ttmlLocalizations` de una respuesta JSON de `/syllable-lyrics`, `/lyrics` o `?include=lyrics`. */
     fun parseLyricsResponse(songId: String, body: String): SongLyrics? {
         val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
-        val ttmlFromData = root["data"]?.let { it as? JsonArray }
-            ?.firstOrNull()?.let { it as? JsonObject }
-            ?.get("attributes")?.let { it as? JsonObject }
-            ?.get("ttml")?.jsonPrimitive?.contentOrNull
-        if (!ttmlFromData.isNullOrBlank()) return parseTtml(songId, ttmlFromData)
+        fun extractTtmlFromAttrs(attrs: JsonObject?): String? {
+            if (attrs == null) return null
+            attrs["ttml"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+            attrs["ttmlLocalizations"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+            return null
+        }
+
+        val firstData = root["data"]?.let { it as? JsonArray }?.firstOrNull() as? JsonObject
+        extractTtmlFromAttrs(firstData?.get("attributes") as? JsonObject)?.let {
+            return parseTtml(songId, it)
+        }
+
+        // Fallback cuando viene dentro de `data[0].relationships.lyrics.data[0].attributes`
+        val relLyrics = (firstData?.get("relationships") as? JsonObject)
+            ?.get("lyrics")?.let { it as? JsonObject }
+            ?.get("data")?.let { it as? JsonArray }
+            ?.firstOrNull() as? JsonObject
+        extractTtmlFromAttrs(relLyrics?.get("attributes") as? JsonObject)?.let {
+            return parseTtml(songId, it)
+        }
 
         // Fallback cuando viene dentro de `resources.lyrics` o `resources.syllable-lyrics`
         val resources = root["resources"] as? JsonObject
         val ttmlFromRes = listOf("syllable-lyrics", "lyrics").firstNotNullOfOrNull { key ->
             val map = resources?.get(key) as? JsonObject ?: return@firstNotNullOfOrNull null
             map.values.firstNotNullOfOrNull { el ->
-                (el as? JsonObject)?.get("attributes")?.let { it as? JsonObject }
-                    ?.get("ttml")?.jsonPrimitive?.contentOrNull
+                extractTtmlFromAttrs((el as? JsonObject)?.get("attributes") as? JsonObject)
             }
         }
         if (!ttmlFromRes.isNullOrBlank()) return parseTtml(songId, ttmlFromRes)
