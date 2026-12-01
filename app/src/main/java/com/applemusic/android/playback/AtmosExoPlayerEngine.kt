@@ -8,6 +8,8 @@ import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.DrmInitData
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -25,6 +27,8 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.drm.DrmSessionManager
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.ExoMediaDrm
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
@@ -62,6 +66,9 @@ import java.util.concurrent.atomic.AtomicLong
  *   ([SimpleCache]); si el usuario toca una canción que aún se está precargando, se reutiliza esa misma
  *   resolución en curso en vez de empezar de cero.
  * - ExoPlayer descarga los segmentos con el mismo [OkHttpClient] (conexiones TLS ya abiertas y reutilizadas).
+ * - Licencia Widevine anticipada: para las canciones precargadas (y para la tocada, en cuanto se conoce su
+ *   PSSH) se abre la sesión DRM y se pide la licencia ANTES de que ExoPlayer la necesite, en el mismo
+ *   [DefaultDrmSessionManager] que luego usa el reproductor, que reutiliza esa sesión ya con llaves.
  */
 @OptIn(UnstableApi::class)
 class AtmosExoPlayerEngine(
@@ -107,6 +114,16 @@ class AtmosExoPlayerEngine(
     private val noAtmosCache = ConcurrentHashMap<String, Long>()
     /** Resoluciones en curso: un toque sobre una canción que se está precargando se une a esta tarea. */
     private val inflight = ConcurrentHashMap<String, CompletableFuture<ResolvedAtmosStream?>>()
+    /** Canciones que el usuario acaba de tocar: su licencia se pide en cuanto se conoce el PSSH. */
+    private val tapRequested: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Gestores DRM con la licencia ya pedida (clave = "songId|psshUri"). */
+    private class WarmDrm(val manager: DefaultDrmSessionManager, val createdAtMs: Long) {
+        @Volatile var prepared = false
+        @Volatile var ref: DrmSessionManager.DrmSessionReference? = null
+    }
+    private val warmDrm = ConcurrentHashMap<String, WarmDrm>()
+
     /** Primeros segmentos ya calentados en caché de disco (clave = URL#offset). */
     private val warmedSegments = ConcurrentHashMap<String, Boolean>()
 
@@ -354,7 +371,8 @@ class AtmosExoPlayerEngine(
         storefront: String,
         developerToken: String,
         userToken: String,
-        fullResolveCount: Int = 3
+        fullResolveCount: Int = 3,
+        warmCount: Int = 2
     ) {
         val cleanIds = catalogSongIds
             .map { it.trim() }
@@ -400,10 +418,13 @@ class AtmosExoPlayerEngine(
                 cleanIds
                     .filter { !isNegativeCached("${storefront}_$it") }
                     .take(fullResolveCount.coerceAtLeast(0))
-                    .forEach { id ->
+                    .forEachIndexed { idx, id ->
                         resolveAsync(id, storefront, developerToken, userToken, prefetchExecutor)
                             .thenAccept { resolved ->
-                                if (resolved != null) {
+                                if (resolved != null && idx < warmCount) {
+                                    // Las primeras quedan listas para sonar sin red: licencia + primer segmento.
+                                    val firstPart = resolved.intro ?: resolved.main
+                                    preacquireLicense(id, firstPart.psshUri, developerToken, userToken)
                                     runCatching { prefetchExecutor.execute { warmFirstSegment(resolved) } }
                                 }
                             }
@@ -430,7 +451,10 @@ class AtmosExoPlayerEngine(
         pendingSeekMs = startPositionMs
         mainHandler.removeCallbacks(pollRunnable)
 
+        val tapKey = "${storefront}_$catalogSongId"
+        tapRequested.add(tapKey)
         val future = resolveAsync(catalogSongId, storefront, developerToken, userToken, ioExecutor)
+        future.whenComplete { _, _ -> tapRequested.remove(tapKey) }
 
         fun handle(resolved: ResolvedAtmosStream?) {
             if (requestSeq.get() != seq || !isActive) return
@@ -504,6 +528,101 @@ class AtmosExoPlayerEngine(
         return null
     }
 
+    private fun buildDrmManager(
+        songId: String,
+        psshUri: String,
+        devToken: String,
+        userToken: String
+    ): DefaultDrmSessionManager {
+        val drmCallback = AppleWidevineDrmCallback(
+            httpClient = httpClient,
+            adamId = songId,
+            psshUri = psshUri,
+            devToken = devToken,
+            userToken = userToken
+        )
+        return DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+            .setMultiSession(true)
+            .build(drmCallback)
+    }
+
+    /** Gestor DRM con licencia ya pedida si existe (sesión reutilizada al instante), o uno nuevo. */
+    private fun obtainDrmManager(
+        songId: String,
+        psshUri: String,
+        devToken: String,
+        userToken: String
+    ): DefaultDrmSessionManager {
+        val warm = warmDrm["$songId|$psshUri"]
+        if (warm != null && System.currentTimeMillis() - warm.createdAtMs < WARM_DRM_TTL_MS) {
+            return warm.manager
+        }
+        return buildDrmManager(songId, psshUri, devToken, userToken)
+    }
+
+    /**
+     * Pide la licencia Widevine de [psshUri] por adelantado. La sesión se abre en el hilo de reproducción de
+     * ExoPlayer con un [Format] cuyos datos DRM son idénticos a los que genera el parser HLS para ese
+     * `#EXT-X-KEY`, así el reproductor encuentra la sesión ya abierta (con llaves) y no espera red.
+     */
+    private fun preacquireLicense(songId: String, psshUri: String, devToken: String, userToken: String) {
+        val key = "$songId|$psshUri"
+        warmDrm[key]?.let { if (System.currentTimeMillis() - it.createdAtMs < WARM_DRM_TTL_MS) return }
+        val format = runCatching { buildDrmFormat(psshUri) }.getOrNull() ?: return
+        mainHandler.post {
+            val player = runCatching { ensurePlayer() }.getOrNull() ?: return@post
+            val looper = player.playbackLooper
+            val entry = WarmDrm(buildDrmManager(songId, psshUri, devToken, userToken), System.currentTimeMillis())
+            val previous = warmDrm.put(key, entry)
+            previous?.let { releaseWarmDrm(it, looper) }
+            Handler(looper).post {
+                runCatching {
+                    entry.manager.setPlayer(looper, PlayerId.UNSET)
+                    entry.manager.prepare()
+                    entry.prepared = true
+                    entry.ref = entry.manager.preacquireSession(null, format)
+                }.onFailure {
+                    Log.d(TAG, "No se pudo preadquirir licencia Widevine: ${it.message}")
+                    warmDrm.remove(key, entry)
+                    releaseWarmDrm(entry, looper)
+                }
+            }
+            trimWarmDrm(looper)
+        }
+    }
+
+    private fun buildDrmFormat(psshUri: String): Format {
+        // Igual que HlsPlaylistParser: Base64.decode(uri.substring(uri.indexOf(',')), DEFAULT)
+        val psshBox = Base64.decode(psshUri.substring(psshUri.indexOf(',')), Base64.DEFAULT)
+        return Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_E_AC3_JOC)
+            .setDrmInitData(DrmInitData(DrmInitData.SchemeData(C.WIDEVINE_UUID, MimeTypes.VIDEO_MP4, psshBox)))
+            .build()
+    }
+
+    private fun releaseWarmDrm(entry: WarmDrm, looper: android.os.Looper) {
+        Handler(looper).post {
+            runCatching { entry.ref?.release() }
+            entry.ref = null
+            if (entry.prepared) {
+                entry.prepared = false
+                runCatching { entry.manager.release() }
+            }
+        }
+    }
+
+    /** Limita las sesiones DRM abiertas (el hardware admite pocas a la vez) y descarta las caducadas. */
+    private fun trimWarmDrm(looper: android.os.Looper) {
+        val now = System.currentTimeMillis()
+        val sorted = warmDrm.entries.sortedByDescending { it.value.createdAtMs }
+        sorted.forEachIndexed { idx, (key, entry) ->
+            if (idx >= MAX_WARM_DRM || now - entry.createdAtMs >= WARM_DRM_TTL_MS) {
+                if (warmDrm.remove(key, entry)) releaseWarmDrm(entry, looper)
+            }
+        }
+    }
+
     private fun startExoPlayback(
         songId: String,
         resolved: ResolvedAtmosStream,
@@ -515,17 +634,7 @@ class AtmosExoPlayerEngine(
             val dataSourceFactory = mediaDataSourceFactory
 
             fun buildPartSource(part: PlaylistPart): MediaSource {
-                val drmCallback = AppleWidevineDrmCallback(
-                    httpClient = httpClient,
-                    adamId = songId,
-                    psshUri = part.psshUri,
-                    devToken = devToken,
-                    userToken = userToken
-                )
-                val drmManager = DefaultDrmSessionManager.Builder()
-                    .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
-                    .setMultiSession(true)
-                    .build(drmCallback)
+                val drmManager = obtainDrmManager(songId, part.psshUri, devToken, userToken)
                 return HlsMediaSource.Factory(dataSourceFactory)
                     .setDrmSessionManagerProvider { drmManager }
                     .setAllowChunklessPreparation(true)
@@ -608,6 +717,10 @@ class AtmosExoPlayerEngine(
     fun release() {
         stop()
         mainHandler.post {
+            exoPlayer?.playbackLooper?.let { looper ->
+                warmDrm.values.forEach { releaseWarmDrm(it, looper) }
+            }
+            warmDrm.clear()
             runCatching { exoPlayer?.release() }
             exoPlayer = null
         }
@@ -682,6 +795,12 @@ class AtmosExoPlayerEngine(
 
         val kids = widevineUris.mapNotNull { extractWidevineKeyId(it) }
         if (kids.isEmpty()) return null
+
+        // Canción tocada: pedir la licencia YA, en paralelo con la descarga del init y la escritura de archivos.
+        if (tapRequested.contains(key)) {
+            val firstPsshUri = if (widevineUris.size >= 2) widevineUris[0] else widevineUris.last()
+            preacquireLicense(songId, firstPsshUri, devToken, userToken)
+        }
 
         // 4. Descargar init segment (#EXT-X-MAP) y parchear tenc.default_KID
         val mapMatch = EXT_X_MAP_URI_REGEX.find(mediaPlaylistText) ?: return null
@@ -976,6 +1095,8 @@ class AtmosExoPlayerEngine(
         private const val RESOLVED_CACHE_TTL_MS = 12 * 60_000L
         private const val NO_ATMOS_CACHE_TTL_MS = 10 * 60_000L
         private const val MAX_BATCH_IDS = 25
+        private const val MAX_WARM_DRM = 4
+        private const val WARM_DRM_TTL_MS = 10 * 60_000L
         private const val MEDIA_CACHE_BYTES = 150L * 1024L * 1024L
 
         @Volatile

@@ -353,6 +353,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 _searchState.update {
                     it.copy(isSearching = false, results = sections, errorMessage = null)
                 }
+                if (scope == SearchScope.CATALOG) prefetchAtmosFromSections(sections)
             }.onFailure { err ->
                 _searchState.update {
                     it.copy(
@@ -711,7 +712,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
 
     suspend fun loadArtist(artistId: String) =
-        runCatching { repository.loadArtist(artistId) }.getOrNull()
+        runCatching { repository.loadArtist(artistId) }.getOrNull()?.also { artist ->
+            runCatching { playerManager.prefetchAtmosTracks(artist.topSongs.take(20)) }
+        }
+
+    /** Precarga Dolby Atmos de las canciones que aparecen en una lista de secciones (p. ej. resultados). */
+    private fun prefetchAtmosFromSections(sections: List<HomeSection>) {
+        val songs = sections.flatMap { it.items }
+            .filter { it.type.contains("song", ignoreCase = true) }
+            .take(20)
+        if (songs.isNotEmpty()) runCatching { playerManager.prefetchAtmosTracks(songs, fullResolveCount = 8) }
+    }
 
     /** Resuelve un artista por nombre (usado al tocar el artista desde el reproductor). */
     private val resolvedArtistCache = java.util.concurrent.ConcurrentHashMap<String, HomeItem>()
