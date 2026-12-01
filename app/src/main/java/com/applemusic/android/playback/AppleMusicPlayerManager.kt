@@ -656,6 +656,9 @@ class AppleMusicPlayerManager(
         prewarmNativeController()
         val creds = tokenManager.getCredentials()
         if (!creds.hasWebSession && !creds.hasUserToken) return
+        if (_state.value.atmosMode != AtmosPreferenceMode.OFF && creds.hasWebSession) {
+            atmosExoEngine.prewarm()
+        }
         // Antes la página completa de music.apple.com se cargaba SIEMPRE en un WebView oculto, aunque se
         // reprodujera con el motor nativo: consumía CPU, memoria y datos en segundo plano (trabones y cargas
         // lentas). Ahora solo se precarga si el motor web es el que se va a usar; para radio y videos se crea
@@ -995,16 +998,18 @@ class AppleMusicPlayerManager(
             userToken = userToken,
             startPositionMs = startSeek
         )
-        // Precargar en segundo plano el manifiesto Atmos de la siguiente canción para que Siguiente sea instantáneo
+        // Precargar en lote (?ids=...) las próximas 6 canciones en cola para que Siguiente arranque al instante
         val activeQueue = _state.value.queueItems
-        val nextItem = activeQueue.getOrNull(_state.value.queuePosition + 1)
-        val nextCatalogId = nextItem?.let { qi ->
-            qi.catalogId?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
-                ?: qi.id.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
-        }
-        if (nextCatalogId != null && nextCatalogId != catalogSongId) {
-            atmosExoEngine.prefetchCatalogSong(
-                catalogSongId = nextCatalogId,
+        val pos = _state.value.queuePosition.coerceAtLeast(0)
+        val upcomingIds = ((pos + 1)..(pos + 6)).mapNotNull { idx ->
+            activeQueue.getOrNull(idx)?.let { qi ->
+                qi.catalogId?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+                    ?: qi.id.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+            }
+        }.filter { it != catalogSongId }
+        if (upcomingIds.isNotEmpty()) {
+            atmosExoEngine.prefetchCatalogSongs(
+                catalogSongIds = upcomingIds,
                 storefront = sf,
                 developerToken = devToken,
                 userToken = userToken

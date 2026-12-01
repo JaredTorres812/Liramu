@@ -3,7 +3,6 @@ package com.applemusic.android.playback
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
-import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import androidx.annotation.OptIn
@@ -25,7 +24,6 @@ import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.MediaDrmCallback
 import androidx.media3.exoplayer.drm.MediaDrmCallbackException
 import androidx.media3.exoplayer.hls.HlsMediaSource
-import androidx.media3.exoplayer.source.ConcatenatingMediaSource2
 import androidx.media3.exoplayer.source.MediaSource
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
@@ -44,15 +42,13 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Motor dedicado de reproducción Dolby Atmos (E-AC-3 JOC / `ec-3`) sobre Android Media3 ExoPlayer + Widevine.
  *
- * Permite reproducir pistas reales en Dolby Atmos de Apple Music usando únicamente la sesión web
- * (`webDeveloperToken` + `webUserToken`), sin requerir una llave `.p8` de Apple Developer:
- * 1. Consulta `/v1/catalog/{sf}/songs/{id}?extend=extendedAssetUrls` para obtener `enhancedHls`.
- * 2. Selecciona la variante Dolby Atmos (`ec-3` / `audio-atmos`) del manifiesto maestro.
- * 3. Descarga el segmento de inicialización (`#EXT-X-MAP`) y corrige los `tenc.default_KID` (Apple los
- *    emite en ceros; el CDM de Android exige el `key_id` real del PSSH Widevine).
- * 4. Divide el playlist en bloque intro + bloque principal cuando hay doble `#EXT-X-KEY` Widevine y
- *    los une sin cortes con [ConcatenatingMediaSource2].
- * 5. Obtiene licencias Widevine directamente en `acquireWebPlaybackLicense` de Apple.
+ * Optimizado para arranque inmediato:
+ * - Usa `player.setMediaSources(listOf(intro, main))` (no bloqueante) en lugar de `ConcatenatingMediaSource2`:
+ *   el audio empieza en cuanto el bloque intro (~30 s) está listo, mientras la licencia y segmentos del
+ *   bloque principal se preparan en segundo plano sin demorar el inicio.
+ * - Buffer inicial agresivo (`bufferForPlaybackMs = 150 ms`) + `allowChunklessPreparation(true)`.
+ * - Caché en memoria de manifiestos resueltos, URLs `enhancedHls` en lote (`?ids=...`) y caché negativa
+ *   para pistas sin Atmos (fallback instantáneo a WebView sin bajar el master `.m3u8`).
  */
 @OptIn(UnstableApi::class)
 class AtmosExoPlayerEngine(
@@ -73,10 +69,10 @@ class AtmosExoPlayerEngine(
     }
 
     private val httpClient = OkHttpClient.Builder()
-        .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .callTimeout(20, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(18, TimeUnit.SECONDS)
         .build()
 
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
@@ -86,7 +82,7 @@ class AtmosExoPlayerEngine(
         }
     }
 
-    private val prefetchExecutor = Executors.newSingleThreadExecutor { r ->
+    private val prefetchExecutor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "LiramuAtmosPrefetch").apply {
             isDaemon = true
             priority = Thread.NORM_PRIORITY - 1
@@ -94,6 +90,7 @@ class AtmosExoPlayerEngine(
     }
 
     private val resolvedCache = ConcurrentHashMap<String, CachedAtmosStream>()
+    private val enhancedUrlCache = ConcurrentHashMap<String, String>()
     private val noAtmosCache = ConcurrentHashMap<String, Long>()
 
     private data class CachedAtmosStream(
@@ -107,6 +104,11 @@ class AtmosExoPlayerEngine(
     private var isActive = false
     private var pendingSeekMs: Long = -1L
 
+    // Duraciones de los segmentos divididos (intro + main) para exponer una línea de tiempo continua única
+    private var activeHasIntro = false
+    private var activeIntroDurationMs = 0L
+    private var activeTotalDurationMs = 0L
+
     private val cacheDir: File by lazy {
         File(appContext.cacheDir, "atmos_hls").apply { mkdirs() }
     }
@@ -115,20 +117,14 @@ class AtmosExoPlayerEngine(
         override fun run() {
             val player = exoPlayer
             if (!isActive || player == null) return
-            val state = player.playbackState
-            val playing = player.isPlaying
-            val buffering = state == Player.STATE_BUFFERING
-            val pos = player.currentPosition.coerceAtLeast(0L)
-            val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-            callbacks.onPlaybackUpdate(
-                isPlaying = playing,
-                isBuffering = buffering,
-                positionMs = pos,
-                durationMs = dur,
-                audioBadge = activeCodecBadge
-            )
-            mainHandler.postDelayed(this, if (playing) 250L else 600L)
+            emitNow(player)
+            mainHandler.postDelayed(this, if (player.isPlaying) 200L else 500L)
         }
+    }
+
+    /** Precalienta la instancia de ExoPlayer en el hilo principal para eliminar latencia en la primera canción. */
+    fun prewarm() {
+        mainHandler.post { runCatching { ensurePlayer() } }
     }
 
     private fun ensurePlayer(): ExoPlayer {
@@ -137,13 +133,12 @@ class AtmosExoPlayerEngine(
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
-        // Buffer agresivo de arranque rápido (~450 ms en vez de 2500 ms por defecto) para iniciar al instante
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 45_000,
-                /* bufferForPlaybackMs = */ 450,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_000
+                /* minBufferMs = */ 12_000,
+                /* maxBufferMs = */ 40_000,
+                /* bufferForPlaybackMs = */ 150,
+                /* bufferForPlaybackAfterRebufferMs = */ 600
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -178,10 +173,19 @@ class AtmosExoPlayerEngine(
                 if (!isActive) return
                 when (playbackState) {
                     Player.STATE_READY -> {
+                        // Refinar la duración real de la ventana actual si ExoPlayer la conoce con más precisión
+                        if (activeHasIntro && player.currentMediaItemIndex == 0) {
+                            val realIntro = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+                            if (realIntro != null) {
+                                val delta = realIntro - activeIntroDurationMs
+                                activeIntroDurationMs = realIntro
+                                activeTotalDurationMs = (activeTotalDurationMs + delta).coerceAtLeast(realIntro)
+                            }
+                        }
                         val target = pendingSeekMs
                         if (target > 0L) {
                             pendingSeekMs = -1L
-                            player.seekTo(target)
+                            seekCombined(player, target)
                         }
                         emitNow(player)
                     }
@@ -210,14 +214,39 @@ class AtmosExoPlayerEngine(
         return player
     }
 
+    private fun computeCombinedPositionMs(player: ExoPlayer): Long {
+        val raw = player.currentPosition.coerceAtLeast(0L)
+        return if (activeHasIntro && player.currentMediaItemIndex > 0) {
+            activeIntroDurationMs + raw
+        } else {
+            raw
+        }
+    }
+
+    private fun computeCombinedDurationMs(player: ExoPlayer): Long {
+        if (activeTotalDurationMs > 0L) return activeTotalDurationMs
+        return player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+    }
+
+    private fun seekCombined(player: ExoPlayer, positionMs: Long) {
+        val target = positionMs.coerceAtLeast(0L)
+        if (activeHasIntro && player.mediaItemCount >= 2) {
+            if (target < activeIntroDurationMs) {
+                player.seekTo(0, target)
+            } else {
+                player.seekTo(1, (target - activeIntroDurationMs).coerceAtLeast(0L))
+            }
+        } else {
+            player.seekTo(target)
+        }
+    }
+
     private fun emitNow(player: ExoPlayer) {
-        val pos = player.currentPosition.coerceAtLeast(0L)
-        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
         callbacks.onPlaybackUpdate(
             isPlaying = player.isPlaying,
             isBuffering = player.playbackState == Player.STATE_BUFFERING,
-            positionMs = pos,
-            durationMs = dur,
+            positionMs = computeCombinedPositionMs(player),
+            durationMs = computeCombinedDurationMs(player),
             audioBadge = activeCodecBadge
         )
     }
@@ -233,27 +262,68 @@ class AtmosExoPlayerEngine(
         return entry.stream
     }
 
-    /** Precarga en segundo plano el manifiesto Atmos + init parcheado de la siguiente canción en cola. */
-    fun prefetchCatalogSong(
-        catalogSongId: String,
+    /**
+     * Precarga en lote (`?ids=...&extend=extendedAssetUrls`) las URLs `enhancedHls` de las próximas
+     * canciones en cola en UNA sola petición HTTP y resuelve las 2 primeras en segundo plano.
+     */
+    fun prefetchCatalogSongs(
+        catalogSongIds: List<String>,
         storefront: String,
         developerToken: String,
         userToken: String
     ) {
-        val key = "${storefront}_$catalogSongId"
-        if (getCachedResolved(key) != null) return
-        val negAt = noAtmosCache[key]
-        if (negAt != null && System.currentTimeMillis() - negAt < NO_ATMOS_CACHE_TTL_MS) return
+        val cleanIds = catalogSongIds
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it.all(Char::isDigit) }
+            .distinct()
+            .take(8)
+        if (cleanIds.isEmpty()) return
+
+        val missingBatch = cleanIds.filter { id ->
+            val key = "${storefront}_$id"
+            getCachedResolved(key) == null &&
+                !enhancedUrlCache.containsKey(key) &&
+                (noAtmosCache[key]?.let { System.currentTimeMillis() - it >= NO_ATMOS_CACHE_TTL_MS } ?: true)
+        }
 
         prefetchExecutor.execute {
-            if (getCachedResolved(key) != null) return@execute
-            val resolved = runCatching {
-                resolveAtmosPlaylist(catalogSongId, storefront, developerToken, userToken)
-            }.getOrNull()
-            if (resolved != null) {
-                resolvedCache[key] = CachedAtmosStream(resolved, System.currentTimeMillis())
-            } else {
-                noAtmosCache[key] = System.currentTimeMillis()
+            if (missingBatch.isNotEmpty()) {
+                runCatching {
+                    val batchUrl = "https://amp-api.music.apple.com/v1/catalog/$storefront/songs?ids=${missingBatch.joinToString(",")}&extend=extendedAssetUrls"
+                    val jsonText = httpGetText(batchUrl, developerToken, userToken) ?: return@runCatching
+                    val dataArr = JSONObject(jsonText).optJSONArray("data") ?: return@runCatching
+                    for (i in 0 until dataArr.length()) {
+                        val songObj = dataArr.optJSONObject(i) ?: continue
+                        val sid = songObj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                        val attrs = songObj.optJSONObject("attributes") ?: continue
+                        val key = "${storefront}_$sid"
+                        if (!hasAtmosTrait(attrs)) {
+                            noAtmosCache[key] = System.currentTimeMillis()
+                            continue
+                        }
+                        val hls = attrs.optJSONObject("extendedAssetUrls")?.optString("enhancedHls").orEmpty()
+                        if (hls.isNotBlank()) {
+                            enhancedUrlCache[key] = hls
+                        } else {
+                            noAtmosCache[key] = System.currentTimeMillis()
+                        }
+                    }
+                }
+            }
+            // Resolver completamente (master + ec-3 + init parcheado) las primeras 2 canciones en cola
+            cleanIds.take(2).forEach { id ->
+                val key = "${storefront}_$id"
+                if (getCachedResolved(key) != null) return@forEach
+                val negAt = noAtmosCache[key]
+                if (negAt != null && System.currentTimeMillis() - negAt < NO_ATMOS_CACHE_TTL_MS) return@forEach
+                val resolved = runCatching {
+                    resolveAtmosPlaylist(id, storefront, developerToken, userToken)
+                }.getOrNull()
+                if (resolved != null) {
+                    resolvedCache[key] = CachedAtmosStream(resolved, System.currentTimeMillis())
+                } else {
+                    noAtmosCache[key] = System.currentTimeMillis()
+                }
             }
         }
     }
@@ -357,22 +427,24 @@ class AtmosExoPlayerEngine(
                     .createMediaSource(MediaItem.fromUri(Uri.fromFile(part.file)))
             }
 
-            val mediaSource: MediaSource = if (resolved.intro != null) {
-                ConcatenatingMediaSource2.Builder()
-                    .useDefaultMediaSourceFactory(appContext)
-                    .add(buildPartSource(resolved.intro), resolved.intro.durationMs)
-                    .add(buildPartSource(resolved.main), resolved.main.durationMs)
-                    .build()
+            activeCodecBadge = "Dolby Atmos"
+            if (resolved.intro != null) {
+                activeHasIntro = true
+                activeIntroDurationMs = resolved.intro.durationMs
+                activeTotalDurationMs = resolved.intro.durationMs + resolved.main.durationMs
+                // setMediaSources NO bloquea en la preparación/licencia de `main`: `intro` suena al instante!
+                player.setMediaSources(listOf(buildPartSource(resolved.intro), buildPartSource(resolved.main)))
             } else {
-                buildPartSource(resolved.main)
+                activeHasIntro = false
+                activeIntroDurationMs = 0L
+                activeTotalDurationMs = resolved.main.durationMs
+                player.setMediaSource(buildPartSource(resolved.main))
             }
 
-            activeCodecBadge = "Dolby Atmos"
-            player.setMediaSource(mediaSource)
             player.prepare()
             player.playWhenReady = true
             mainHandler.removeCallbacks(pollRunnable)
-            mainHandler.postDelayed(pollRunnable, 200L)
+            mainHandler.postDelayed(pollRunnable, 150L)
         }.onFailure { err ->
             Log.w(TAG, "Fallo al iniciar ExoPlayer Atmos: ${err.message}", err)
             stopInternal()
@@ -386,7 +458,7 @@ class AtmosExoPlayerEngine(
             if (!isActive) return@post
             player.playWhenReady = play
             if (play && player.playbackState == Player.STATE_ENDED) {
-                player.seekTo(0L)
+                seekCombined(player, 0L)
             }
             emitNow(player)
         }
@@ -397,7 +469,7 @@ class AtmosExoPlayerEngine(
             val player = exoPlayer ?: return@post
             if (!isActive) return@post
             pendingSeekMs = -1L
-            player.seekTo(positionMs.coerceAtLeast(0L))
+            seekCombined(player, positionMs)
             emitNow(player)
         }
     }
@@ -417,6 +489,9 @@ class AtmosExoPlayerEngine(
         isActive = false
         activeCodecBadge = null
         pendingSeekMs = -1L
+        activeHasIntro = false
+        activeIntroDurationMs = 0L
+        activeTotalDurationMs = 0L
         mainHandler.removeCallbacks(pollRunnable)
         runCatching {
             exoPlayer?.playWhenReady = false
@@ -448,23 +523,41 @@ class AtmosExoPlayerEngine(
         val main: PlaylistPart
     )
 
+    private fun hasAtmosTrait(attrs: JSONObject): Boolean {
+        val traits = attrs.optJSONArray("audioTraits") ?: return true
+        if (traits.length() == 0) return true
+        for (i in 0 until traits.length()) {
+            val t = traits.optString(i).lowercase()
+            if (t.contains("atmos") || t.contains("spatial")) return true
+        }
+        return false
+    }
+
     private fun resolveAtmosPlaylist(
         songId: String,
         storefront: String,
         devToken: String,
         userToken: String
     ): ResolvedAtmosStream? {
-        // 1. Obtener enhancedHls del catálogo de Apple Music
-        val songUrl = "https://amp-api.music.apple.com/v1/catalog/$storefront/songs/$songId?extend=extendedAssetUrls"
-        val songJsonText = httpGetText(songUrl, devToken, userToken) ?: return null
-        val root = JSONObject(songJsonText)
-        val enhancedHlsUrl = root.optJSONArray("data")
-            ?.optJSONObject(0)
-            ?.optJSONObject("attributes")
-            ?.optJSONObject("extendedAssetUrls")
-            ?.optString("enhancedHls")
-            ?.takeIf { it.isNotBlank() }
-            ?: return null
+        val key = "${storefront}_$songId"
+        // 1. Obtener enhancedHls (desde caché de lote o catálogo individual)
+        val enhancedHlsUrl = enhancedUrlCache[key] ?: run {
+            val songUrl = "https://amp-api.music.apple.com/v1/catalog/$storefront/songs/$songId?extend=extendedAssetUrls"
+            val songJsonText = httpGetText(songUrl, devToken, userToken) ?: return null
+            val attrs = JSONObject(songJsonText)
+                .optJSONArray("data")
+                ?.optJSONObject(0)
+                ?.optJSONObject("attributes")
+                ?: return null
+            // Salida temprana si la pista no tiene Dolby Atmos: ahorra descargar el master .m3u8
+            if (!hasAtmosTrait(attrs)) return null
+            val url = attrs.optJSONObject("extendedAssetUrls")
+                ?.optString("enhancedHls")
+                ?.takeIf { it.isNotBlank() }
+                ?: return null
+            enhancedUrlCache[key] = url
+            url
+        }
 
         // 2. Descargar el manifiesto maestro y elegir variante ec-3 (Dolby Atmos)
         val masterText = httpGetText(enhancedHlsUrl, null, null) ?: return null
@@ -490,7 +583,7 @@ class AtmosExoPlayerEngine(
 
         // Limpiar archivos viejos para no acumular caché
         cacheDir.listFiles()?.forEach { f ->
-            if (System.currentTimeMillis() - f.lastModified() > 10 * 60_000L) f.delete()
+            if (System.currentTimeMillis() - f.lastModified() > 15 * 60_000L) f.delete()
         }
         val tag = "${songId}_${System.currentTimeMillis()}"
         val initFile = File(cacheDir, "${tag}_init.mp4").apply { writeBytes(patchedInitBytes) }
@@ -575,7 +668,6 @@ class AtmosExoPlayerEngine(
             when {
                 line.isBlank() -> Unit
                 line.startsWith("#EXT-X-KEY:") -> {
-                    // Conservar únicamente las llaves Widevine (eliminar FairPlay/PlayReady)
                     if (line.contains(WIDEVINE_KEYFORMAT, ignoreCase = true)) {
                         out.append(line).append('\n')
                     }
@@ -627,9 +719,7 @@ class AtmosExoPlayerEngine(
         if (b64.isEmpty()) return null
         val box = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return null
         if (box.size < 32) return null
-        // Payload protobuf inicia tras 32 bytes de cabecera PSSH (4 size + 4 'pssh' + 4 ver/flags + 16 uuid + 4 dataSize)
-        val start = 32
-        var i = start
+        var i = 32
         while (i + 18 <= box.size) {
             if (box[i] == 0x12.toByte() && box[i + 1] == 0x10.toByte()) {
                 return box.copyOfRange(i + 2, i + 18)
@@ -781,10 +871,6 @@ class AtmosExoPlayerEngine(
             "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense"
         private const val WIDEVINE_KEYFORMAT = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
 
-        private val WIDEVINE_KEY_REGEX = Regex(
-            """#EXT-X-KEY:[^\r\n]*URI="([^"]+)"[^\r\n]*KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"""",
-            RegexOption.IGNORE_CASE
-        )
         private val EXT_X_MAP_URI_REGEX = Regex("""#EXT-X-MAP:[^\r\n]*URI="([^"]+)"""")
         private val ATTR_URI = Regex("""URI="([^"]+)"""")
         private val ATTR_GROUP_ID = Regex("""GROUP-ID="([^"]+)"""")
