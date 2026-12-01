@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -16,6 +17,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.BorderStroke
@@ -983,14 +986,36 @@ fun ArtistDetailDialog(
             )
         }
 
-        if (showAboutPage && current != null) {
-            ArtistAboutOverlay(
-                artist = current,
-                fallbackArtworkUrl = seed.artworkUrl,
-                accentBg = artistPageBg,
-                pillBg = artistPillBg,
-                onDismiss = { showAboutPage = false }
+        AnimatedVisibility(
+            visible = showAboutPage && current != null,
+            enter = slideInVertically(
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                initialOffsetY = { it / 7 }
+            ) + scaleIn(
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                initialScale = 0.95f
+            ) + fadeIn(
+                animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing)
+            ),
+            exit = slideOutVertically(
+                animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
+                targetOffsetY = { it / 7 }
+            ) + scaleOut(
+                animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
+                targetScale = 0.95f
+            ) + fadeOut(
+                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
             )
+        ) {
+            current?.let { aboutArtist ->
+                ArtistAboutOverlay(
+                    artist = aboutArtist,
+                    fallbackArtworkUrl = seed.artworkUrl,
+                    accentBg = artistPageBg,
+                    pillBg = artistPillBg,
+                    onDismiss = { showAboutPage = false }
+                )
+            }
         }
     }
 }

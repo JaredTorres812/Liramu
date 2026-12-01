@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -1645,6 +1646,22 @@ private fun TrackCardRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    val isVideoTrack = track.type.contains("video", ignoreCase = true)
+                    if (isVideoTrack) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .background(tonalBg, RoundedCornerShape(5.dp))
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Videocam,
+                                contentDescription = "Video musical",
+                                tint = onPagePrimary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
                     if (track.isExplicit) {
                         Box(
                             modifier = Modifier
