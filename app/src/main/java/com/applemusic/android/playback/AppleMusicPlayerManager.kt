@@ -181,7 +181,7 @@ class AppleMusicPlayerManager(
             val isStation = cur?.type?.contains("station", ignoreCase = true) == true ||
                 cur?.id?.startsWith("ra.") == true
             val isContinuousAlbum = explicitContainerIsAlbum && !st.shuffleEnabled
-            if (fadeWindowMs > 0L && !isContinuousAlbum && st.isPlaying && !st.isVideo && !isStation && st.durationMs > 15_000L) {
+            if (fadeWindowMs > 0L && !isContinuousAlbum && st.isPlaying && !st.isVideo && !isStation && st.durationMs > 15_000L && st.positionUpdatedAtElapsedMs > 0L && (nowMs - st.positionUpdatedAtElapsedMs) <= 900L) {
                 val elapsedSinceUpdate = (nowMs - st.positionUpdatedAtElapsedMs).coerceIn(0L, 1_500L)
                 val estPos = st.positionMs + elapsedSinceUpdate
                 val remaining = st.durationMs - estPos
@@ -211,6 +211,29 @@ class AppleMusicPlayerManager(
                         }
                     }
                     mainHandler.postDelayed({ _state.update { it.copy(isTransitioning = false) } }, 2_200L)
+                }
+            }
+            // Watchdog anti-stall (patrón Cider): si suena "playing" pero la posición no avanza >7s
+            // y no está en buffering, reanuda con play() una sola vez por episodio. Nunca seek(0).
+            run {
+                val s = _state.value
+                if (s.isPlaying && !s.isBuffering && !s.isVideo && s.currentItem != null && s.durationMs > 0L && s.positionMs < s.durationMs - 2_000L) {
+                    if (s.positionMs != lastSeenPositionMs) {
+                        lastSeenPositionMs = s.positionMs
+                        lastProgressElapsedMs = nowMs
+                    } else if (lastProgressElapsedMs > 0L && nowMs - lastProgressElapsedMs > 7_000L && nowMs - lastStallResumeElapsedMs > 15_000L) {
+                        lastStallResumeElapsedMs = nowMs
+                        lastProgressElapsedMs = nowMs
+                        Log.w(TAG, "Stall watchdog: resuming playback (pos=${s.positionMs})")
+                        if (usingWebEngine) {
+                            evalWebJs("try{var mk=MusicKit.getInstance();if(mk&&!mk.isPlaying)mk.play();}catch(e){}")
+                        } else {
+                            nativeController?.let { ctrl -> if (ctrl.playbackState != PlaybackState.PLAYING) ctrl.play() }
+                        }
+                    }
+                } else {
+                    lastSeenPositionMs = -1L
+                    lastProgressElapsedMs = 0L
                 }
             }
             // Temporizador de apagado (Sleep Timer)
@@ -298,6 +321,9 @@ class AppleMusicPlayerManager(
     private var autoMixActive: Boolean = false
     @Volatile
     private var lastAutoCrossfadeTrackKey: String? = null
+    @Volatile private var lastSeenPositionMs: Long = -1L
+    @Volatile private var lastProgressElapsedMs: Long = 0L
+    @Volatile private var lastStallResumeElapsedMs: Long = 0L
 
     fun setAudioTransitionConfig(crossfadeSeconds: Int, autoMixEnabled: Boolean) {
         val safeSec = crossfadeSeconds.coerceIn(0, 12)
@@ -625,7 +651,7 @@ class AppleMusicPlayerManager(
                 (function() {
                   try {
                     window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1;
-                    window.__amSwitchingQueue = true;
+                    window.__amSwitchingQueue = true; window.__amSwitchingSince = Date.now();
                     window.__amUserPaused = true;
                     if (window.__amFadeTimer) { clearInterval(window.__amFadeTimer); window.__amFadeTimer = null; }
                     var els = document.querySelectorAll('audio,video');
@@ -966,7 +992,7 @@ class AppleMusicPlayerManager(
             (async function() {
               var mySeq = (window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1);
               window.__amActiveEpoch = $myEpoch;
-              window.__amSwitchingQueue = true;
+              window.__amSwitchingQueue = true; window.__amSwitchingSince = Date.now();
               try {
                 var mk = MusicKit.getInstance();
                 if (!mk || !mk.isAuthorized) {
@@ -1219,7 +1245,7 @@ class AppleMusicPlayerManager(
                 (async function() {
                   var mySeq = (window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1);
                   window.__amActiveEpoch = $myEpoch;
-                  window.__amSwitchingQueue = true;
+                  window.__amSwitchingQueue = true; window.__amSwitchingSince = Date.now();
                   try {
                     var mk = MusicKit.getInstance();
                     try {
@@ -1304,7 +1330,7 @@ class AppleMusicPlayerManager(
                 (async function() {
                   var mySeq = (window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1);
                   window.__amActiveEpoch = $myEpoch;
-                  window.__amSwitchingQueue = true;
+                  window.__amSwitchingQueue = true; window.__amSwitchingSince = Date.now();
                   $stationMetaResetJs
                   try {
                     var mk = MusicKit.getInstance();
@@ -2002,6 +2028,7 @@ class AppleMusicPlayerManager(
                 };
                 function emit() {
                   try {
+                    if (window.__amSwitchingQueue && Date.now() - (window.__amSwitchingSince || 0) > 10000) { window.__amSwitchingQueue = false; }
                     if (window.__amSwitchingQueue) return;
                     var item = mk.nowPlayingItem;
                     var attrs = item && item.attributes ? item.attributes : {};
@@ -2078,7 +2105,6 @@ class AppleMusicPlayerManager(
                       isAutoplay,
                       Number(window.__amActiveEpoch || 0)
                     );
-                    serializeQueue();
                   } catch (e) {}
                 }
                 window.__amEmitState = emit;
@@ -2198,9 +2224,10 @@ class AppleMusicPlayerManager(
                   mk.addEventListener('repeatModeDidChange', serializeQueue);
                   mk.addEventListener('shuffleModeDidChange', serializeQueue);
                 } catch (e) {}
-                setInterval(emit, 350);
+                setInterval(emit, 900);
                 setInterval(function() {
                   try {
+                    if (window.__amSwitchingQueue && Date.now() - (window.__amSwitchingSince || 0) > 10000) { window.__amSwitchingQueue = false; }
                     if (window.__amSwitchingQueue) return;
                     if (!(mk.isPlaying === true || mk.playbackState === 2)) return;
                     var rawVid = document.getElementById('apple-music-video-player') || document.querySelector('video');
@@ -2218,7 +2245,7 @@ class AppleMusicPlayerManager(
                       AMPlayerBridge.onTime(pos, dur);
                     }
                   } catch (e) {}
-                }, 100);
+                }, 250);
                 AMPlayerBridge.onReady();
               }
               init();
