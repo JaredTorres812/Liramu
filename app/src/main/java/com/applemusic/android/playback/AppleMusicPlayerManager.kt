@@ -329,6 +329,44 @@ class AppleMusicPlayerManager(
                 nativeOnlySinceMs = 0L
             }
 
+            // Watchdog anti-stall (patrón Cider): si suena "playing" pero la posición no avanza >7s
+            // y no está en buffering, reanuda con play() una sola vez por episodio. Nunca seek(0).
+            run {
+                val s = _state.value
+                if (s.isPlaying && !s.isBuffering && !s.isVideo && s.currentItem != null && s.durationMs > 0L && s.positionMs < s.durationMs - 2_000L) {
+                    if (s.positionMs != lastSeenPositionMs) {
+                        lastSeenPositionMs = s.positionMs
+                        lastProgressElapsedMs = nowMs
+                    } else if (lastProgressElapsedMs > 0L && nowMs - lastProgressElapsedMs > 7_000L && nowMs - lastStallResumeElapsedMs > 15_000L) {
+                        lastStallResumeElapsedMs = nowMs
+                        lastProgressElapsedMs = nowMs
+                        Log.w(TAG, "Stall watchdog: resuming playback (pos=${s.positionMs})")
+                        if (usingWebEngine) {
+                            evalWebJs("try{var mk=MusicKit.getInstance();if(mk&&!mk.isPlaying)mk.play();}catch(e){}")
+                        } else {
+                            nativeController?.let { ctrl -> if (ctrl.playbackState != PlaybackState.PLAYING) ctrl.play() }
+                        }
+                    }
+                } else {
+                    lastSeenPositionMs = -1L
+                    lastProgressElapsedMs = 0L
+                }
+            }
+            // Recuperación de pausa inesperada: si el usuario dio play (userIntentPlaying) pero el
+            // motor quedó en pausa sin que él lo pidiera (togglePlayPause pone userIntentPlaying=false),
+            // reanuda una vez cada 15s. Cubre pausas de MusicKit/SDK sin pelear con la pausa del usuario.
+            run {
+                val s = _state.value
+                if (userIntentPlaying && !s.isPlaying && !s.isBuffering && s.currentItem != null && s.durationMs > 0L && s.positionMs < s.durationMs - 2_000L && nowMs - lastPlayPauseToggleAtMs > 3_000L && nowMs - lastUnexpectedResumeElapsedMs > 15_000L) {
+                    lastUnexpectedResumeElapsedMs = nowMs
+                    Log.w(TAG, "Unexpected pause recovery: resuming (pos=${s.positionMs}, queuePos=${s.queuePosition})")
+                    if (usingWebEngine) {
+                        evalWebJs("try{var mk=MusicKit.getInstance();if(mk&&mk.nowPlayingItem){mk.play().catch(function(){});}}catch(e){}")
+                    } else {
+                        nativeController?.let { ctrl -> if (ctrl.playbackState != PlaybackState.PLAYING) ctrl.play() }
+                    }
+                }
+            }
             // Temporizador de apagado (Sleep Timer)
             val sleepEndAt = sleepTimerTargetElapsedMs
             if (sleepEndAt > 0L) {
@@ -438,6 +476,10 @@ class AppleMusicPlayerManager(
     private var lastAutoCrossfadeTrackKey: String? = null
     @Volatile
     private var lastPreCueTrackKey: String? = null
+    @Volatile private var lastSeenPositionMs: Long = -1L
+    @Volatile private var lastProgressElapsedMs: Long = 0L
+    @Volatile private var lastStallResumeElapsedMs: Long = 0L
+    @Volatile private var lastUnexpectedResumeElapsedMs: Long = 0L
 
     /** Construye el arreglo JSON de IDs de catálogo/biblioteca desde la siguiente canción en cola (hasta 40 pistas). */
     private fun buildUpcomingQueueIdsJson(st: PlaybackUiState): String? {
@@ -869,7 +911,7 @@ class AppleMusicPlayerManager(
                 (function() {
                   try {
                     window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1;
-                    window.__amSwitchingQueue = true;
+                    window.__amSwitchingQueue = true; window.__amSwitchingSince = Date.now();
                     window.__amUserPaused = true;
                     if (window.__amCancelCrossfade) window.__amCancelCrossfade(); if (window.__amFadeTimer) { clearInterval(window.__amFadeTimer); window.__amFadeTimer = null; }
                     var els = document.querySelectorAll('audio,video');
@@ -1581,7 +1623,7 @@ class AppleMusicPlayerManager(
             (async function() {
               var mySeq = (window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1);
               window.__amActiveEpoch = $myEpoch;
-              window.__amSwitchingQueue = true;
+              window.__amSwitchingQueue = true; window.__amSwitchingSince = Date.now();
               try {
                 var mk = (window.__amGetMk ? window.__amGetMk() : MusicKit.getInstance());
                 if (!mk || !mk.isAuthorized) {
@@ -1965,7 +2007,7 @@ class AppleMusicPlayerManager(
                 (async function() {
                   var mySeq = (window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1);
                   window.__amActiveEpoch = $myEpoch;
-                  window.__amSwitchingQueue = true;
+                  window.__amSwitchingQueue = true; window.__amSwitchingSince = Date.now();
                   try {
                     var mk = (window.__amGetMk ? window.__amGetMk() : MusicKit.getInstance());
                     try {
@@ -2050,7 +2092,7 @@ class AppleMusicPlayerManager(
                 (async function() {
                   var mySeq = (window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1);
                   window.__amActiveEpoch = $myEpoch;
-                  window.__amSwitchingQueue = true;
+                  window.__amSwitchingQueue = true; window.__amSwitchingSince = Date.now();
                   $stationMetaResetJs
                   try {
                     var mk = (window.__amGetMk ? window.__amGetMk() : MusicKit.getInstance());
@@ -2513,6 +2555,9 @@ class AppleMusicPlayerManager(
 
     private val nativeListener = object : MediaPlayerController.Listener {
         override fun onPlaybackStateChanged(controller: MediaPlayerController, previousState: Int, currentState: Int) {
+            if (currentState != PlaybackState.PLAYING) {
+                Log.w(TAG, "Playback state changed prev=$previousState cur=$currentState pos=${controller.currentPosition} queueIndex=${controller.playbackQueueIndex} userIntent=$userIntentPlaying")
+            }
             if (currentState == PlaybackState.PLAYING) {
                 nativeWorkedWithCurrentToken = true
                 // Reinicia el contador de reintentos una vez que vuelve a sonar de forma estable.
@@ -2556,6 +2601,7 @@ class AppleMusicPlayerManager(
         }
 
         override fun onBufferingStateChanged(controller: MediaPlayerController, isBuffering: Boolean) {
+            if (isBuffering) Log.d(TAG, "Buffering started pos=${controller.currentPosition} queueIndex=${controller.playbackQueueIndex}")
             _state.update { it.copy(isBuffering = isBuffering) }
         }
 
@@ -3125,9 +3171,16 @@ class AppleMusicPlayerManager(
                 };
                 function emit() {
                   try {
+                    if (window.__amSwitchingQueue && Date.now() - (window.__amSwitchingSince || 0) > 10000) { window.__amSwitchingQueue = false; }
                     if (window.__amSwitchingQueue) return;
                     var mk = window.__amGetMk();
                     if (!mk) return;
+                    try {
+                      var amp = document.getElementById('apple-music-player');
+                      if (amp && amp.preload !== 'auto') { amp.preload = 'auto'; amp.crossOrigin = 'anonymous'; }
+                      var els = document.querySelectorAll('audio,video');
+                      for (var i = 0; i < els.length; i++) { if (els[i].preload !== 'auto') els[i].preload = 'auto'; }
+                    } catch (e) {}
                     var item = mk.nowPlayingItem;
                     var attrs = item && item.attributes ? item.attributes : {};
                     var itemType = item && item.type ? String(item.type).toLowerCase() : '';
@@ -3319,6 +3372,7 @@ class AppleMusicPlayerManager(
 
                 function emitTime() {
                   try {
+                    if (window.__amSwitchingQueue && Date.now() - (window.__amSwitchingSince || 0) > 10000) { window.__amSwitchingQueue = false; }
                     if (window.__amSwitchingQueue) return;
                     var mk = window.__amGetMk();
                     if (!mk) return;
@@ -3359,7 +3413,7 @@ class AppleMusicPlayerManager(
                   mk.addEventListener('shuffleModeDidChange', function() { if (window.__amGetMk() === window.__amDeckA) serializeQueue(); });
                 } catch (e) {}
                 setInterval(emit, 2500);
-                setInterval(emitTime, 320);
+                setInterval(emitTime, 250);
                 // Vigilancia suave de cortes reales en WebView: no interrumpir buffering normal (state 8) y esperar 14 s antes de intervenir.
                 window.__amLastProgressAt = Date.now();
                 window.__amLastRecoverAt = 0;
