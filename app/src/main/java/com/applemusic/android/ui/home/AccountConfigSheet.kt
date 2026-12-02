@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -74,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -835,6 +837,104 @@ private fun SettingsAccountHeaderCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            // SECCIÓN: HISTORIAL DE ERRORES
+            val errorHistory by com.applemusic.android.playback.PlaybackErrorLog.entries.collectAsState()
+            val errorContext = androidx.compose.ui.platform.LocalContext.current
+            SettingsSectionHeader(
+                icon = Icons.Rounded.BugReport,
+                title = "Historial de errores (${errorHistory.size})"
+            )
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (errorHistory.isEmpty()) {
+                        Text(
+                            text = "Sin errores registrados por ahora.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val cm = errorContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    cm?.setPrimaryClip(
+                                        android.content.ClipData.newPlainText(
+                                            "Liramu Errores",
+                                            com.applemusic.android.playback.PlaybackErrorLog.formatAllForCopy()
+                                        )
+                                    )
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Copiar", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { com.applemusic.android.playback.PlaybackErrorLog.clearHistory() },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Limpiar", maxLines = 1)
+                            }
+                        }
+                        errorHistory.take(20).forEach { err ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFFD32F2F).copy(alpha = 0.12f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = err.category,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFFEF5350)
+                                        )
+                                        Text(
+                                            text = err.formattedDateTime(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (!err.trackTitle.isNullOrBlank()) {
+                                        Text(
+                                            text = err.trackTitle,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = err.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

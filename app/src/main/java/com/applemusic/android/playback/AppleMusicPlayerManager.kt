@@ -335,12 +335,20 @@ class AppleMusicPlayerManager(
                 val s = _state.value
                 if (s.isPlaying && !s.isBuffering && !s.isVideo && s.currentItem != null && s.durationMs > 0L && s.positionMs < s.durationMs - 2_000L) {
                     if (s.positionMs != lastSeenPositionMs) {
+                        if (lastSeenPositionMs >= 0L && s.positionMs > lastSeenPositionMs) {
+                            PlaybackErrorLog.dismissLiveError()
+                        }
                         lastSeenPositionMs = s.positionMs
                         lastProgressElapsedMs = nowMs
                     } else if (lastProgressElapsedMs > 0L && nowMs - lastProgressElapsedMs > 7_000L && nowMs - lastStallResumeElapsedMs > 15_000L) {
                         lastStallResumeElapsedMs = nowMs
                         lastProgressElapsedMs = nowMs
                         Log.w(TAG, "Stall watchdog: resuming playback (pos=${s.positionMs})")
+                        PlaybackErrorLog.record(
+                            category = "Congelado",
+                            message = "La canción dejó de avanzar en ${s.positionMs / 1000}s — intentando reanudar…",
+                            trackTitle = s.currentItem.title
+                        )
                         if (usingWebEngine) {
                             evalWebJs("try{var mk=MusicKit.getInstance();if(mk&&!mk.isPlaying)mk.play();}catch(e){}")
                         } else {
@@ -360,6 +368,11 @@ class AppleMusicPlayerManager(
                 if (userIntentPlaying && !s.isPlaying && !s.isBuffering && s.currentItem != null && s.durationMs > 0L && s.positionMs < s.durationMs - 2_000L && nowMs - lastPlayPauseToggleAtMs > 3_000L && nowMs - lastUnexpectedResumeElapsedMs > 15_000L) {
                     lastUnexpectedResumeElapsedMs = nowMs
                     Log.w(TAG, "Unexpected pause recovery: resuming (pos=${s.positionMs}, queuePos=${s.queuePosition})")
+                    PlaybackErrorLog.record(
+                        category = "Pausa inesperada",
+                        message = "El reproductor se pausó solo en ${s.positionMs / 1000}s — reanudando…",
+                        trackTitle = s.currentItem.title
+                    )
                     if (usingWebEngine) {
                         evalWebJs("try{var mk=MusicKit.getInstance();if(mk&&mk.nowPlayingItem){mk.play().catch(function(){});}}catch(e){}")
                     } else {
@@ -433,6 +446,7 @@ class AppleMusicPlayerManager(
     }
 
     init {
+        PlaybackErrorLog.init(appContext)
         val savedAtmos = AtmosPreferenceMode.OFF
         val caps = AudioSpatialCapabilities.inspectDeviceCapabilities(appContext)
         AudioSpatialCapabilities.applyNativePreferences(appContext, savedAtmos, caps)
@@ -2243,6 +2257,11 @@ class AppleMusicPlayerManager(
                 // o al volver a la app), Android cierra TODA la app salvo que devolvamos true aquí.
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                     Log.w(TAG, "WebView render process gone (crash=${detail.didCrash()}); recreando reproductor web")
+                    PlaybackErrorLog.record(
+                        category = "WebView",
+                        message = "Proceso WebView cerrado por el sistema (crash=${detail.didCrash()}) — reiniciando…",
+                        trackTitle = _state.value.currentItem?.title
+                    )
                     recoverFromWebRendererGone(view)
                     return true
                 }
@@ -2483,6 +2502,12 @@ class AppleMusicPlayerManager(
         @JavascriptInterface
         fun onPlaybackError(message: String) {
             Log.w(TAG, "WebMusicKit error: $message")
+            PlaybackErrorLog.record(
+                category = "Reproductor web",
+                message = message,
+                trackTitle = _state.value.currentItem?.title,
+                showInPlayer = usingWebEngine
+            )
             // Si quien reproduce es el SDK nativo, un error del reproductor web (p. ej. "Inicia sesión" en un
             // dispositivo donde la sesión web no está autorizada) NO debe marcar la canción como detenida:
             // antes esto dejaba la nueva canción "sin cargar" al cambiar de pista.
@@ -2707,6 +2732,12 @@ class AppleMusicPlayerManager(
 
         override fun onPlaybackError(controller: MediaPlayerController, error: MediaPlayerException) {
             Log.w(TAG, "Native playback error type=${error.type}: ${error.message}")
+            PlaybackErrorLog.record(
+                category = "SDK nativo",
+                message = "Error ${error.type}: ${error.message ?: "fallo de reproducción"}",
+                trackTitle = _state.value.currentItem?.title,
+                showInPlayer = !usingWebEngine
+            )
             val creds = tokenManager.getCredentials()
             // Antes, CUALQUIER error nativo (p. ej. una emisora que el SDK no soporta) marcaba el token web como
             // rechazado para siempre: todas las canciones siguientes se iban al reproductor web y, en dispositivos

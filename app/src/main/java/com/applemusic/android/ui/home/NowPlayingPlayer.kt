@@ -92,6 +92,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.zIndex
 import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
@@ -1145,6 +1149,64 @@ fun ExpandedNowPlayingScreen(
                                     imageVector = Icons.Rounded.MoreVert,
                                     contentDescription = "Más opciones",
                                     modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Banner rojo en vivo si ocurre un error o congelamiento en la reproducción
+                val livePlaybackError by com.applemusic.android.playback.PlaybackErrorLog.liveError.collectAsState()
+                AnimatedVisibility(
+                    visible = livePlaybackError != null,
+                    enter = fadeIn(tween(180)) + expandVertically(),
+                    exit = fadeOut(tween(180)) + shrinkVertically()
+                ) {
+                    livePlaybackError?.let { err ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFFD32F2F).copy(alpha = 0.92f),
+                            contentColor = Color.White,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Warning,
+                                    contentDescription = "Error",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${err.category} · ${err.formattedTime()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = err.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.94f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Ocultar error",
+                                    tint = Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .clickable { com.applemusic.android.playback.PlaybackErrorLog.dismissLiveError() }
                                 )
                             }
                         }
@@ -3322,17 +3384,6 @@ private fun LyricLineItem(
                 letterSpacing = (-0.5).sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = Color.White,
-                style = if (isCurrent) {
-                    androidx.compose.ui.text.TextStyle(
-                        shadow = androidx.compose.ui.graphics.Shadow(
-                            color = Color.White.copy(alpha = 0.42f),
-                            offset = Offset.Zero,
-                            blurRadius = 14f
-                        )
-                    )
-                } else {
-                    androidx.compose.ui.text.TextStyle.Default
-                },
                 textAlign = textAlign,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -3522,14 +3573,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLyricSweepOverl
     val total = layout.layoutInput.text.length
     if (total == 0 || litChars <= 0f) return
     val slack = featherPx * 2.0f
-    // Resplandor limpio y contenido estilo Apple Music Sing (blanco nítido, sin neblina borrosa)
-    val glowShadow = androidx.compose.ui.graphics.Shadow(
-        color = litColor.copy(alpha = (litColor.alpha * 0.42f).coerceIn(0f, 1f)),
-        offset = Offset.Zero,
-        blurRadius = (featherPx * 0.55f).coerceIn(8f, 16f)
-    )
     if (litChars >= total) {
-        drawText(layout, color = litColor, shadow = glowShadow)
+        drawText(layout, color = litColor)
         return
     }
     val charIndex = litChars.toInt().coerceIn(0, total - 1)
@@ -3537,8 +3582,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLyricSweepOverl
     val lineIndex = layout.getLineForOffset(charIndex)
 
     if (lineIndex > 0) {
-        clipRect(left = -slack, top = -slack, right = size.width + slack, bottom = layout.getLineBottom(lineIndex - 1)) {
-            drawText(layout, color = litColor, shadow = glowShadow)
+        clipRect(left = -slack, top = 0f, right = size.width + slack, bottom = layout.getLineBottom(lineIndex - 1)) {
+            drawText(layout, color = litColor)
         }
     }
 
@@ -3560,11 +3605,11 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLyricSweepOverl
     }
     clipRect(
         left = -slack,
-        top = layout.getLineTop(lineIndex) - slack * 0.35f,
+        top = layout.getLineTop(lineIndex),
         right = size.width + slack,
-        bottom = layout.getLineBottom(lineIndex) + slack * 0.35f
+        bottom = layout.getLineBottom(lineIndex)
     ) {
-        drawText(layout, brush = brush, shadow = glowShadow)
+        drawText(layout, brush = brush)
     }
 }
 
