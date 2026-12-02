@@ -236,6 +236,21 @@ class AppleMusicPlayerManager(
                     lastProgressElapsedMs = 0L
                 }
             }
+            // Recuperación de pausa inesperada: si el usuario dio play (userIntentPlaying) pero el
+            // motor quedó en pausa sin que él lo pidiera (togglePlayPause pone userIntentPlaying=false),
+            // reanuda una vez cada 15s. Cubre pausas de MusicKit/SDK sin pelear con la pausa del usuario.
+            run {
+                val s = _state.value
+                if (userIntentPlaying && !s.isPlaying && !s.isBuffering && s.currentItem != null && s.durationMs > 0L && s.positionMs < s.durationMs - 2_000L && nowMs - lastPlayPauseToggleAtMs > 3_000L && nowMs - lastUnexpectedResumeElapsedMs > 15_000L) {
+                    lastUnexpectedResumeElapsedMs = nowMs
+                    Log.w(TAG, "Unexpected pause recovery: resuming (pos=${s.positionMs}, queuePos=${s.queuePosition})")
+                    if (usingWebEngine) {
+                        evalWebJs("try{var mk=MusicKit.getInstance();if(mk&&mk.nowPlayingItem){mk.play().catch(function(){});}}catch(e){}")
+                    } else {
+                        nativeController?.let { ctrl -> if (ctrl.playbackState != PlaybackState.PLAYING) ctrl.play() }
+                    }
+                }
+            }
             // Temporizador de apagado (Sleep Timer)
             val sleepEndAt = sleepTimerTargetElapsedMs
             if (sleepEndAt > 0L) {
@@ -324,6 +339,7 @@ class AppleMusicPlayerManager(
     @Volatile private var lastSeenPositionMs: Long = -1L
     @Volatile private var lastProgressElapsedMs: Long = 0L
     @Volatile private var lastStallResumeElapsedMs: Long = 0L
+    @Volatile private var lastUnexpectedResumeElapsedMs: Long = 0L
 
     fun setAudioTransitionConfig(crossfadeSeconds: Int, autoMixEnabled: Boolean) {
         val safeSec = crossfadeSeconds.coerceIn(0, 12)
@@ -1689,6 +1705,9 @@ class AppleMusicPlayerManager(
 
     private val nativeListener = object : MediaPlayerController.Listener {
         override fun onPlaybackStateChanged(controller: MediaPlayerController, previousState: Int, currentState: Int) {
+            if (currentState != PlaybackState.PLAYING) {
+                Log.w(TAG, "Playback state changed prev=$previousState cur=$currentState pos=${controller.currentPosition} queueIndex=${controller.playbackQueueIndex} userIntent=$userIntentPlaying")
+            }
             if (currentState == PlaybackState.PLAYING) {
                 nativeWorkedWithCurrentToken = true
                 nativeRejectedWebToken = false
@@ -1716,6 +1735,7 @@ class AppleMusicPlayerManager(
         }
 
         override fun onBufferingStateChanged(controller: MediaPlayerController, isBuffering: Boolean) {
+            if (isBuffering) Log.d(TAG, "Buffering started pos=${controller.currentPosition} queueIndex=${controller.playbackQueueIndex}")
             _state.update { it.copy(isBuffering = isBuffering) }
         }
 
@@ -2030,6 +2050,12 @@ class AppleMusicPlayerManager(
                   try {
                     if (window.__amSwitchingQueue && Date.now() - (window.__amSwitchingSince || 0) > 10000) { window.__amSwitchingQueue = false; }
                     if (window.__amSwitchingQueue) return;
+                    try {
+                      var amp = document.getElementById('apple-music-player');
+                      if (amp && amp.preload !== 'auto') { amp.preload = 'auto'; amp.crossOrigin = 'anonymous'; }
+                      var els = document.querySelectorAll('audio,video');
+                      for (var i = 0; i < els.length; i++) { if (els[i].preload !== 'auto') els[i].preload = 'auto'; }
+                    } catch (e) {}
                     var item = mk.nowPlayingItem;
                     var attrs = item && item.attributes ? item.attributes : {};
                     var itemType = item && item.type ? String(item.type).toLowerCase() : '';
