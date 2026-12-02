@@ -63,7 +63,7 @@ data class PlaybackUiState(
     val videoPlaybackNonce: Long = 0L,
     val audioVariantBadge: String? = null,
     val dolbyCapabilities: DeviceDolbyCapabilities = DeviceDolbyCapabilities(),
-    val atmosMode: AtmosPreferenceMode = AtmosPreferenceMode.AUTOMATIC,
+    val atmosMode: AtmosPreferenceMode = AtmosPreferenceMode.OFF,
     val crossfadeSeconds: Int = 0,
     val autoMixEnabled: Boolean = false,
     val isTransitioning: Boolean = false,
@@ -302,9 +302,9 @@ class AppleMusicPlayerManager(
     }
 
     init {
-        val savedAtmos = audioPrefs.getString(KEY_ATMOS_MODE, AtmosPreferenceMode.AUTOMATIC.name)
+        val savedAtmos = audioPrefs.getString(KEY_ATMOS_MODE, AtmosPreferenceMode.OFF.name)
             ?.let { name -> runCatching { AtmosPreferenceMode.valueOf(name) }.getOrNull() }
-            ?: AtmosPreferenceMode.AUTOMATIC
+            ?: AtmosPreferenceMode.OFF
         val caps = AudioSpatialCapabilities.inspectDeviceCapabilities(appContext)
         AudioSpatialCapabilities.applyNativePreferences(appContext, savedAtmos, caps)
         _state.update {
