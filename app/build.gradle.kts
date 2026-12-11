@@ -73,7 +73,11 @@ android {
         applicationId = "com.applemusic.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
+        // En CI se pasa -PliramuVersionCode=<número de compilación> para que cada APK
+        // de prueba tenga un número mayor que el anterior y se instale encima.
+        versionCode = (project.findProperty("liramuVersionCode") as String?)?.trim()?.toIntOrNull()
+            ?: System.getenv("LIRAMU_VERSION_CODE")?.trim()?.toIntOrNull()
+            ?: 1
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -90,6 +94,21 @@ android {
     }
 
     signingConfigs {
+        // Llave SOLO DE PRUEBA (test-signing/README.md). Firma los APK de debug para
+        // que cada APK de prueba se instale encima del anterior. Nunca se usa en release.
+        val testStoreFile = rootProject.file("test-signing/liramu-test.jks")
+        if (testStoreFile.exists()) {
+            create("liramuTest") {
+                storeFile = testStoreFile
+                storePassword = "liramu-test"
+                keyAlias = "liramu-test"
+                keyPassword = "liramu-test"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+
         val ksPropsFile = rootProject.file("keystore.properties")
         if (ksPropsFile.exists()) {
             val ksProps = Properties().apply { ksPropsFile.inputStream().use { load(it) } }
@@ -110,6 +129,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            signingConfigs.findByName("liramuTest")?.let { signingConfig = it }
+        }
         release {
             isMinifyEnabled = false
             signingConfigs.findByName("release")?.let { signingConfig = it }
