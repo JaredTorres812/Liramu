@@ -29,8 +29,13 @@ data class DeviceDolbyCapabilities(
     val hasSpatialOutputDevice: Boolean = false,
     val summaryLabel: String = "Verificando hardware…"
 ) {
+    /**
+     * El SDK de Apple solo elige la pista Dolby Atmos (E-AC-3 JOC) si el teléfono tiene ese decodificador
+     * (`AudioDeviceCapabilities.isDolbyDigitalPlusAvailable()`), aunque la preferencia sea "Siempre".
+     * El audio espacial de Android por sí solo no basta: sin decodificador suena en estéreo.
+     */
     val isDolbyAtmosSupported: Boolean
-        get() = hasEac3JocDecoder || sdkReportsDolbyPlus || isSpatializerEnabled || hasSpatialOutputDevice
+        get() = hasEac3JocDecoder || sdkReportsDolbyPlus
 }
 
 object AudioSpatialCapabilities {
@@ -88,16 +93,16 @@ object AudioSpatialCapabilities {
             false
         }
 
-        val supported = hasEac3JocCodec || sdkSupportsDdp || isSpatializerEnabled || hasSpatialOutput
+        val supported = hasEac3JocCodec || sdkSupportsDdp
         val summary = when {
-            (hasEac3JocCodec || sdkSupportsDdp) && isSpatializerEnabled ->
-                "Compatible: Decodificador E-AC-3 JOC + Audio Espacial activos"
-            hasEac3JocCodec || sdkSupportsDdp ->
-                "Compatible: Decodificador Dolby Digital Plus / Atmos (E-AC-3 JOC)"
+            supported && isSpatializerEnabled ->
+                "Compatible: decodificador Dolby Atmos (E-AC-3 JOC) + Audio Espacial activos"
+            supported ->
+                "Compatible: decodificador Dolby Atmos (E-AC-3 JOC)"
             isSpatializerEnabled ->
-                "Compatible: Audio Espacial Android activo"
+                "Audio Espacial activo, pero sin decodificador Dolby Atmos: suena en estéreo"
             else ->
-                "Salida estéreo estándar detectada"
+                "Sin decodificador Dolby Atmos: suena en estéreo"
         }
 
         return DeviceDolbyCapabilities(
@@ -118,6 +123,11 @@ object AudioSpatialCapabilities {
     /**
      * Configura `MediaPlaybackPreferences` del SDK oficial de Apple (`MediaPlayback-release-1.1.4.aar`)
      * para reproducir Dolby Atmos (`E-AC-3 JOC`). Lossless queda desactivado a propósito.
+     *
+     * Atmos se controla solo con `DolbyAtmosState`. La calidad por red se deja SIEMPRE en `HIGH_QUALITY`:
+     * el SDK usa esa calidad para elegir la pista estéreo (canciones sin Atmos o teléfonos sin decodificador),
+     * y con `DOLBY_ATMOS` ahí la bajaba a la pista AAC más básica. Se deja activo el cambio de bitrate del
+     * SDK para que la canción empiece con lo que llegue primero y suba de calidad sin cortar.
      */
     fun applyNativePreferences(
         context: Context,
@@ -127,22 +137,22 @@ object AudioSpatialCapabilities {
         runCatching {
             val prefs = MediaPlaybackPreferences.with(context.applicationContext)
             val sdkAtmos = when (atmosMode) {
-                AtmosPreferenceMode.AUTOMATIC ->
-                    if (caps.isDolbyAtmosSupported) DolbyAtmosState.AUTOMATIC else DolbyAtmosState.OFF
-                AtmosPreferenceMode.ALWAYS_ON -> DolbyAtmosState.ALWAYS_ON
+                // El SDK ya comprueba el decodificador en "Automático".
+                AtmosPreferenceMode.AUTOMATIC -> DolbyAtmosState.AUTOMATIC
+                // Sin decodificador el SDK nunca elige la pista Atmos; "Siempre" solo pediría de más.
+                AtmosPreferenceMode.ALWAYS_ON ->
+                    if (caps.isDolbyAtmosSupported) DolbyAtmosState.ALWAYS_ON else DolbyAtmosState.AUTOMATIC
                 AtmosPreferenceMode.OFF -> DolbyAtmosState.OFF
             }
-            val atmosActive = sdkAtmos != DolbyAtmosState.OFF
-            // Sin Lossless: la calidad pedida es Dolby Atmos (si está activo) o AAC alta calidad.
-            val quality = if (atmosActive) AudioQuality.DOLBY_ATMOS else AudioQuality.HIGH_QUALITY
             prefs.setDolbyAtmosState(sdkAtmos)
             prefs.setLosslessEnabled(false)
             prefs.setHighQualityOnCellularEnabled(true)
-            prefs.setWifiAudioQuality(quality)
-            prefs.setCellularAudioQuality(quality)
+            prefs.setWifiAudioQuality(AudioQuality.HIGH_QUALITY)
+            prefs.setCellularAudioQuality(AudioQuality.HIGH_QUALITY)
+            prefs.setBitStreamSwitching(true)
             Log.d(
                 TAG,
-                "Applied Apple SDK prefs: dolby=${prefs.dolbyAtmosState}, wifi=${prefs.wifiAudioQuality}, cellular=${prefs.cellularAudioQuality}"
+                "Applied Apple SDK prefs: dolby=${prefs.dolbyAtmosState}, wifi=${prefs.wifiAudioQuality}, cellular=${prefs.cellularAudioQuality}, decoder=${caps.isDolbyAtmosSupported}"
             )
         }.onFailure {
             Log.w(TAG, "No se pudo configurar MediaPlaybackPreferences", it)

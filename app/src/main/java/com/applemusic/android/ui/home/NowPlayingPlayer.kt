@@ -555,11 +555,12 @@ fun ExpandedNowPlayingScreen(
     LaunchedEffect(item.id, item.catalogId) {
         songAudioTraits = loadAudioTraits(item)
     }
-    val effectiveAudioBadge = remember(playback.audioVariantBadge, songAudioTraits, playback.atmosMode, playback.dolbyCapabilities) {
+    val effectiveAudioBadge = remember(playback.audioVariantBadge, songAudioTraits, playback.atmosMode, playback.dolbyCapabilities, playback.usingWebPlayback) {
         when {
             !playback.audioVariantBadge.isNullOrBlank() -> playback.audioVariantBadge
             playback.atmosMode != AtmosPreferenceMode.OFF &&
-                (playback.dolbyCapabilities.isDolbyAtmosSupported || playback.atmosMode == AtmosPreferenceMode.ALWAYS_ON) &&
+                // Solo como adelanto mientras el SDK nativo aún no dice qué pista suena; el web nunca da Atmos.
+                playback.dolbyCapabilities.isDolbyAtmosSupported && !playback.usingWebPlayback &&
                 songAudioTraits.any { it.contains("Atmos", ignoreCase = true) || it.contains("espacial", ignoreCase = true) } ->
                 "Dolby Atmos"
             else -> null
