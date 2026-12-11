@@ -60,6 +60,44 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Publica el APK de prueba de cada PR (firmado con la llave de debug) como una
+  # pre-release aparte, para poder bajarlo directo sin zip ni iniciar sesión.
+  # No toca la Release oficial ni el botón "Descargar APK" del README.
+  test-release:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK
+        uses: actions/download-artifact@v4
+        with:
+          name: liramu-debug-apk
+          path: apk
+
+      - name: Rename APK
+        run: |
+          mkdir -p dist
+          cp "$(ls apk/*.apk | head -n 1)" dist/Liramu-prueba.apk
+
+      - name: Publish test pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: prueba-pr-${{ github.event.pull_request.number }}
+          target_commitish: ${{ github.event.pull_request.head.sha }}
+          name: "Liramu prueba (PR #${{ github.event.pull_request.number }})"
+          prerelease: true
+          make_latest: false
+          body: |
+            APK de prueba del PR #${{ github.event.pull_request.number }}, compilado desde `${{ github.event.pull_request.head.sha }}`.
+
+            Va firmado con una llave de prueba: para instalarlo hay que desinstalar antes la versión oficial de Liramu.
+
+            > **Aviso:** Liramu es un proyecto independiente no afiliado ni relacionado con Apple Inc. Requiere una suscripción activa de Apple Music.
+          files: dist/Liramu-prueba.apk
+          overwrite_files: true
+
   # Publica el APK firmado con la clave oficial de Liramu en una Release marcada como
   # la más reciente, para que el botón "Descargar APK" del README siempre baje la
   # última versión. Corre solo al subir cambios a main (o a mano) y necesita estos
