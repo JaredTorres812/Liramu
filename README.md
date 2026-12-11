@@ -16,8 +16,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/JaredTorres812/Liramu/releases/download/prueba-pr-4/Liramu-prueba.apk">
-    <img src="https://img.shields.io/badge/Probar%20APK-Nuevo%20inicio%20de%20sesi%C3%B3n-5856D6?style=for-the-badge&logo=android&logoColor=white" alt="Probar APK con el nuevo inicio de sesión" />
+  <a href="https://github.com/JaredTorres812/Liramu/releases/download/prueba-pr-6/Liramu-prueba.apk">
+    <img src="https://img.shields.io/badge/Probar%20APK-Arreglos%20y%20novedades-5856D6?style=for-the-badge&logo=android&logoColor=white" alt="Probar APK con los arreglos de reproducción, el nuevo inicio de sesión y el botón de video" />
   </a><br/>
   <sub>Versión de prueba firmada con otra llave: desinstala la versión oficial antes de instalarla.</sub>
 </p>
