@@ -1,8 +1,12 @@
 package com.applemusic.android.playback
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -16,6 +20,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.content.ContextCompat
 import com.apple.android.music.playback.controller.MediaPlayerController
 import com.apple.android.music.playback.controller.MediaPlayerControllerFactory
 import com.apple.android.music.playback.model.MediaContainerType
@@ -135,6 +140,28 @@ class AppleMusicPlayerManager(
     @Volatile
     private var lastPlaybackSavedAtMs: Long = 0L
     private val lastPlaybackPrefs = appContext.getSharedPreferences("am_last_playback", Context.MODE_PRIVATE)
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    /** Momento en que se detectó una pausa que el usuario no pidió (0 = ninguna). */
+    private var unexpectedPauseSinceMs: Long = 0L
+    /** Reanudaciones automáticas recientes, para no insistir en bucle. */
+    private val autoResumeTimesMs = ArrayDeque<Long>()
+
+    /**
+     * Al desconectar audífonos o Bluetooth el SDK nativo pausa por su cuenta. Esa pausa sí la quiere el usuario,
+     * así que se marca como suya para que la reanudación automática no vuelva a sonar por la bocina.
+     */
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+            mainHandler.post {
+                if (!usingWebEngine) {
+                    userIntentPlaying = false
+                    lastPlayPauseToggleAtMs = SystemClock.elapsedRealtime()
+                    unexpectedPauseSinceMs = 0L
+                }
+            }
+        }
+    }
 
     private val mediaSessionBridge: PlaybackMediaSessionBridge
 
@@ -239,12 +266,108 @@ class AppleMusicPlayerManager(
                 saveLastPlaybackState(_state.value)
             }
 
+            recoverUnexpectedPause(nowMs)
+
             mediaSessionBridge.update(_state.value)
             mainHandler.postDelayed(this, 400L)
         }
     }
 
     private fun PlaybackUiState.switchKeyToken(): String = "${queuePosition}_${durationMs}"
+
+    /**
+     * Reanuda la canción cuando se pausó sola, sin que el usuario la pausara.
+     *
+     * El SDK nativo se pausa para siempre cuando otro reproductor pide el foco de audio, y el WebView de la propia
+     * app (music.apple.com) puede pedirlo aunque no deba sonar. También pasa con cortes cortos de red.
+     * No se reanuda si el usuario pausó (botón, notificación, audífonos, temporizador), si hay una llamada,
+     * si otra app está sonando, si la cola terminó o si hubo un error. Como mucho 3 veces cada 2 minutos.
+     */
+    private fun recoverUnexpectedPause(nowMs: Long) {
+        val st = _state.value
+        val engineSaysPaused = if (usingWebEngine) {
+            !st.isPlaying
+        } else {
+            nativeController?.playbackState == PlaybackState.PAUSED
+        }
+        val nearEnd = st.durationMs > 0L && st.positionMs >= st.durationMs - 2_000L
+        val pausedOnItsOwn = userIntentPlaying &&
+            engineSaysPaused &&
+            st.currentItem != null &&
+            st.errorMessage == null &&
+            !st.isBuffering &&
+            !st.isTransitioning &&
+            !restoredPendingPlay &&
+            !nearEnd &&
+            (nowMs - lastPlayPauseToggleAtMs) > 3_000L
+        if (!pausedOnItsOwn) {
+            unexpectedPauseSinceMs = 0L
+            return
+        }
+        if (unexpectedPauseSinceMs == 0L) {
+            unexpectedPauseSinceMs = nowMs
+            Log.w(TAG, "Pausa que el usuario no pidió (motor ${if (usingWebEngine) "web" else "nativo"}); se revisa en 4 s")
+            // Con el motor nativo, el WebView nunca debe sonar: si algo empezó a sonar ahí, se calla ya.
+            if (!usingWebEngine) silenceWebPlayer()
+            return
+        }
+        if (nowMs - unexpectedPauseSinceMs < 4_000L) return
+        val am = audioManager
+        if (am != null && am.mode != AudioManager.MODE_NORMAL) {
+            // Llamada en curso: esperar a que termine sin rendirse.
+            return
+        }
+        unexpectedPauseSinceMs = 0L
+        if (am != null && am.isMusicActive) {
+            // Otra app está sonando (tomó el foco de audio): respetarla y no volver a intentar con esta pausa.
+            Log.w(TAG, "No se reanuda: otra app está reproduciendo audio")
+            userIntentPlaying = false
+            return
+        }
+        while (autoResumeTimesMs.isNotEmpty() && nowMs - autoResumeTimesMs.first() > 120_000L) {
+            autoResumeTimesMs.removeFirst()
+        }
+        if (autoResumeTimesMs.size >= 3) {
+            Log.w(TAG, "No se reanuda: ya se reanudó 3 veces en 2 minutos")
+            userIntentPlaying = false
+            return
+        }
+        autoResumeTimesMs.addLast(nowMs)
+        Log.w(TAG, "Reanudando la canción tras una pausa que el usuario no pidió")
+        if (usingWebEngine) {
+            evalWebJs(
+                """
+                (function() {
+                  try {
+                    if (window.__amUserPaused === true) return;
+                    var mk = window.MusicKit && MusicKit.getInstance && MusicKit.getInstance();
+                    // 3 = pausado. Si terminó (4, 5, 10) no se toca.
+                    if (mk && mk.nowPlayingItem && mk.playbackState === 3) { mk.play().catch(function(){}); }
+                  } catch (e) {}
+                })();
+                """.trimIndent()
+            )
+        } else {
+            runCatching { nativeController?.play() }
+        }
+    }
+
+    /** Calla y pausa cualquier audio o video del WebView mientras el que suena es el motor nativo. */
+    private fun silenceWebPlayer() {
+        evalWebJs(
+            """
+            (function() {
+              try {
+                window.__amNativeOwnsAudio = true;
+                var els = document.querySelectorAll('audio,video');
+                for (var i = 0; i < els.length; i++) { try { els[i].muted = true; els[i].pause(); } catch (e) {} }
+                var mk = window.MusicKit && MusicKit.getInstance && MusicKit.getInstance();
+                if (mk && mk.isPlaying) { try { mk.pause(); } catch (e) {} }
+              } catch (e) {}
+            })();
+            """.trimIndent()
+        )
+    }
 
     /** Rellena título/portada de show de radio en vivo cuando el stream aún no emite tags ID3 de canción. */
     fun applyLiveStationFallbackMetadata(stationId: String, showTitle: String, artworkUrl: String?) {
@@ -287,6 +410,14 @@ class AppleMusicPlayerManager(
             onSkipToQueueIndex = { idx -> skipToQueueIndex(idx) }
         )
         mainHandler.postDelayed(progressTicker, 500L)
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                becomingNoisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
         // El motor nativo (Atmos) se calienta primero; el WebView de respaldo se precalienta pronto para Radio y Videos.
         mainHandler.postDelayed({ prewarmNativeController() }, 250L)
         mainHandler.postDelayed({ prewarmWebPlayer() }, if (shouldUseNativeEngine()) 1_400L else 600L)
@@ -627,6 +758,7 @@ class AppleMusicPlayerManager(
                     window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1;
                     window.__amSwitchingQueue = true;
                     window.__amUserPaused = true;
+                    window.__amNativeOwnsAudio = true;
                     if (window.__amFadeTimer) { clearInterval(window.__amFadeTimer); window.__amFadeTimer = null; }
                     var els = document.querySelectorAll('audio,video');
                     for (var i = 0; i < els.length; i++) {
@@ -964,7 +1096,7 @@ class AppleMusicPlayerManager(
         }
         val script = """
             (async function() {
-              var mySeq = (window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1);
+              window.__amNativeOwnsAudio = false; var mySeq = (window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1);
               window.__amActiveEpoch = $myEpoch;
               window.__amSwitchingQueue = true;
               try {
@@ -1217,7 +1349,7 @@ class AppleMusicPlayerManager(
             }
             """
                 (async function() {
-                  var mySeq = (window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1);
+                  window.__amNativeOwnsAudio = false; var mySeq = (window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1);
                   window.__amActiveEpoch = $myEpoch;
                   window.__amSwitchingQueue = true;
                   try {
@@ -1302,7 +1434,7 @@ class AppleMusicPlayerManager(
             }
             """
                 (async function() {
-                  var mySeq = (window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1);
+                  window.__amNativeOwnsAudio = false; var mySeq = (window.__amSwitchSeq = (window.__amSwitchSeq || 0) + 1);
                   window.__amActiveEpoch = $myEpoch;
                   window.__amSwitchingQueue = true;
                   $stationMetaResetJs
@@ -1666,6 +1798,11 @@ class AppleMusicPlayerManager(
             if (currentState == PlaybackState.PLAYING) {
                 nativeWorkedWithCurrentToken = true
                 nativeRejectedWebToken = false
+                if (!usingWebEngine) evalWebJs("window.__amNativeOwnsAudio = true;")
+            }
+            if (previousState == PlaybackState.PLAYING && currentState != PlaybackState.PLAYING) {
+                val sinceToggle = SystemClock.elapsedRealtime() - lastPlayPauseToggleAtMs
+                Log.d(TAG, "Nativo dejó de sonar: estado=$currentState, intención=$userIntentPlaying, ms desde toque=$sinceToggle")
             }
             val badge = AudioSpatialCapabilities.mapAudioVariantBadge(controller.audioVariant)
             _state.update {
@@ -1841,7 +1978,11 @@ class AppleMusicPlayerManager(
             (function(){
               var d = document.documentElement;
               if (!d) return;
-              var st = document.getElementById('am-cloak-css') || document.createElement('style');
+              // Ya instalada: no volver a escribirla. Reescribir esta hoja varias veces por segundo obligaba a
+              // recalcular los estilos de toda la página de music.apple.com y frenaba al reproductor (tirones).
+              var prev = document.getElementById('am-cloak-css');
+              if (prev && prev.isConnected) return;
+              var st = prev || document.createElement('style');
               st.id = 'am-cloak-css';
               st.textContent =
                 'html, body { background:#000 !important; margin:0 !important; padding:0 !important; overflow:hidden !important; }' +
@@ -1873,9 +2014,12 @@ class AppleMusicPlayerManager(
                     document.body.appendChild(stage);
                   }
                   if (mk && stage) {
-                    try { mk.videoContainerElement = stage; } catch (e) {}
+                    try { if (mk.videoContainerElement !== stage) mk.videoContainerElement = stage; } catch (e) {}
                   }
-                  if (stage) stage.style.display = show ? 'flex' : 'none';
+                  if (stage) {
+                    var wantDisplay = show ? 'flex' : 'none';
+                    if (stage.style.display !== wantDisplay) stage.style.display = wantDisplay;
+                  }
                   var rawVid = document.getElementById('apple-music-video-player') || document.querySelector('video');
                   var vid = (rawVid && rawVid.tagName !== 'VIDEO' && rawVid.shadowRoot)
                     ? (rawVid.shadowRoot.querySelector('video') || rawVid)
@@ -1887,7 +2031,8 @@ class AppleMusicPlayerManager(
                   }
                   if (vid && !vid.__amHookedEvents) {
                     vid.__amHookedEvents = true;
-                    ['loadeddata', 'canplay', 'playing', 'resize', 'timeupdate'].forEach(function(ev) {
+                    // Sin 'timeupdate': la posición ya se envía aparte y ese evento disparaba el estado completo ~4 veces por segundo.
+                    ['loadeddata', 'canplay', 'playing', 'resize'].forEach(function(ev) {
                       vid.addEventListener(ev, function() {
                         if (window.__amEmitState) window.__amEmitState();
                       });
@@ -2083,6 +2228,18 @@ class AppleMusicPlayerManager(
                 }
                 window.__amEmitState = emit;
 
+                // Mientras suena el motor nativo, ningún audio o video del WebView puede arrancar: si arranca,
+                // Chromium pide el foco de audio y el SDK nativo se pausa solo a media canción.
+                if (!window.__amNativeGuard) {
+                  window.__amNativeGuard = true;
+                  document.addEventListener('play', function(ev) {
+                    if (window.__amNativeOwnsAudio !== true) return;
+                    var el = ev && ev.target;
+                    if (!el || typeof el.pause !== 'function') return;
+                    try { el.muted = true; el.pause(); } catch (e) {}
+                  }, true);
+                }
+
                 // ---- Radio en vivo: canción actual (metadatos ID3 del stream HLS / evento de MusicKit) ----
                 window.__amLiveMeta = null;
                 window.__amLiveTmp = { title: '', artist: '', album: '', artwork: '' };
@@ -2191,14 +2348,15 @@ class AppleMusicPlayerManager(
                 try {
                   mk.addEventListener('playbackStateDidChange', emit);
                   mk.addEventListener('mediaItemDidChange', emit);
-                  mk.addEventListener('playbackTimeDidChange', emit);
                   mk.addEventListener('queueItemsDidChange', serializeQueue);
                   mk.addEventListener('queuePositionDidChange', serializeQueue);
                   mk.addEventListener('autoplayEnabledDidChange', serializeQueue);
                   mk.addEventListener('repeatModeDidChange', serializeQueue);
                   mk.addEventListener('shuffleModeDidChange', serializeQueue);
                 } catch (e) {}
-                setInterval(emit, 350);
+                // Respaldo periódico del estado completo; los cambios reales llegan por los eventos de arriba
+                // y la posición por el bucle ligero de abajo (antes eran ~7 llamadas por segundo al lado nativo).
+                setInterval(emit, 1000);
                 setInterval(function() {
                   try {
                     if (window.__amSwitchingQueue) return;
@@ -2218,7 +2376,7 @@ class AppleMusicPlayerManager(
                       AMPlayerBridge.onTime(pos, dur);
                     }
                   } catch (e) {}
-                }, 100);
+                }, 250);
                 AMPlayerBridge.onReady();
               }
               init();
