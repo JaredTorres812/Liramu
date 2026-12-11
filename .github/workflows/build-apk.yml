@@ -1,0 +1,61 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # Opcional: si el repo tiene los secretos APPLE_TEAM_ID, APPLE_KEY_ID y APPLE_P8
+      # (contenido del .p8), se firma el Developer Token al compilar. Sin ellos se
+      # compila igual y la app usa el token que obtiene al iniciar sesión en la web.
+      - name: Write Apple Music credentials (optional)
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
+          APPLE_P8: ${{ secrets.APPLE_P8 }}
+        run: |
+          if [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_KEY_ID" ] && [ -n "$APPLE_P8" ]; then
+            printf '%s\n' "$APPLE_P8" > AuthKey_ci.p8
+            {
+              echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+              echo "APPLE_KEY_ID=$APPLE_KEY_ID"
+              echo "APPLE_P8_PATH=AuthKey_ci.p8"
+              echo "APPLE_STOREFRONT=mx"
+            } > apple_music.properties
+            echo "Apple Music credentials written."
+          else
+            echo "No Apple Music secrets; building without a bundled Developer Token."
+          fi
+
+      - name: Build debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: liramu-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
