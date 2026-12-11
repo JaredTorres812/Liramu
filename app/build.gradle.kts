@@ -161,6 +161,7 @@ dependencies {
     implementation(libs.haze)
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.webkit)
 
     testImplementation(libs.junit)
     debugImplementation(libs.androidx.ui.tooling)
