@@ -472,6 +472,44 @@ object TtmlLyricsParser {
 
 object MediaDetailsParser {
     private val json = Json { ignoreUnknownKeys = true }
+    private val artistUrlRegex = Regex("""/artist/(?:[^/?#]+/)?(\d+)""")
+
+    /** Saca el id de catálogo de una URL de perfil de artista de Apple Music. */
+    fun artistIdFromUrl(url: String?): String? =
+        url?.let { artistUrlRegex.find(it)?.groupValues?.getOrNull(1) }
+
+    /**
+     * Normaliza un nombre para comparar créditos con artistas: sin acentos, en minúsculas y
+     * sin signos. "Beyoncé" y "beyonce" quedan iguales; "Bad Bunny" y "Bad Bunny & Jhay" no.
+     */
+    fun normalizeCreditName(name: String): String =
+        java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "")
+            .lowercase(java.util.Locale.ROOT)
+            .replace("&", " and ")
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+            .trim()
+
+    /**
+     * Busca, entre los artistas de una búsqueda del catálogo, el que se llama exactamente como
+     * [name]. Solo devuelve un id si hay una única coincidencia exacta, para no llevar a alguien
+     * a un perfil con el mismo nombre pero de otra persona.
+     */
+    fun pickExactArtistMatch(searchBody: String, name: String): String? {
+        val root = runCatching { json.parseToJsonElement(searchBody).jsonObject }.getOrNull() ?: return null
+        val target = normalizeCreditName(name)
+        if (target.isEmpty()) return null
+        val data = ((root["results"] as? JsonObject)?.get("artists") as? JsonObject)
+            ?.get("data") as? JsonArray ?: return null
+        val matches = data.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val nm = (obj["attributes"] as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
+                ?: return@mapNotNull null
+            if (normalizeCreditName(nm) == target) id else null
+        }.distinct()
+        return matches.singleOrNull()
+    }
 
     /**
      * Video musical oficial de una canción, leído de la relación `music-videos` que ya trae la ficha
@@ -605,6 +643,20 @@ object MediaDetailsParser {
         val creditArtistsMap = resources?.get("credit-artists") as? JsonObject
         val artistsMap = resources?.get("artists") as? JsonObject
 
+        // Artistas propios de la canción (nombre normalizado → id de catálogo). Si alguien en los
+        // créditos se llama igual que uno de ellos, enlazamos a ese perfil sin pedir nada más.
+        val songArtistIdsByName = buildMap {
+            val refs = (rels?.get("artists") as? JsonObject)?.get("data")?.let { it as? JsonArray }.orEmpty()
+            refs.forEach { el ->
+                val ref = el as? JsonObject ?: return@forEach
+                val id = ref["id"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                val obj = if (ref["attributes"] != null) ref else artistsMap?.get(id) as? JsonObject
+                val nm = (obj?.get("attributes") as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
+                    ?: return@forEach
+                putIfAbsent(normalizeCreditName(nm), id)
+            }
+        }
+
         val groups = creditRefs.mapNotNull { refEl ->
             val ref = refEl as? JsonObject ?: return@mapNotNull null
             val cid = ref["id"]?.jsonPrimitive?.contentOrNull
@@ -628,11 +680,14 @@ object MediaDetailsParser {
                 val roles = (caAttrs["roleNames"] as? JsonArray)
                     ?.mapNotNull { it.jsonPrimitive.contentOrNull }
                     .orEmpty()
-                val linkedArtistId = ((caObj["relationships"] as? JsonObject)
+                val linkedArtistId = (((caObj["relationships"] as? JsonObject)
                     ?.get("artists") as? JsonObject)
                     ?.get("data")?.let { it as? JsonArray }
                     ?.firstOrNull()?.let { it as? JsonObject }
-                    ?.get("id")?.jsonPrimitive?.contentOrNull
+                    ?.get("id")?.jsonPrimitive?.contentOrNull)
+                    ?: caAttrs["artistId"]?.let { it as? JsonPrimitive }?.contentOrNull
+                    ?: artistIdFromUrl(caAttrs["url"]?.let { it as? JsonPrimitive }?.contentOrNull)
+                    ?: songArtistIdsByName[normalizeCreditName(name)]
                 val linkedArtistAttrs = linkedArtistId?.let { artistsMap?.get(it) as? JsonObject }
                     ?.get("attributes") as? JsonObject
                 val artTemplate = (caAttrs["artwork"] as? JsonObject ?: linkedArtistAttrs?.get("artwork") as? JsonObject)

@@ -916,6 +916,7 @@ private fun AppleMusicApp(
         SongCreditsBottomSheet(
             seed = cItem,
             loadCredits = homeViewModel::loadSongCredits,
+            resolveArtistLinks = homeViewModel::resolveCreditArtistLinks,
             onNavigateArtist = { artistId, name ->
                 routeFromActions(
                     HomeItem(id = artistId, type = "artists", title = name, subtitle = "", artworkUrl = null),

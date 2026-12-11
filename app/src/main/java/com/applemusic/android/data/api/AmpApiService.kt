@@ -318,6 +318,16 @@ interface AmpApiService {
         @Query("l") locale: String? = null
     ): ResponseBody
 
+    /** Búsqueda ligera solo de artistas, para enlazar nombres de los créditos con su perfil. */
+    @GET("v1/catalog/{storefront}/search")
+    suspend fun searchArtistsRaw(
+        @Path("storefront") storefront: String,
+        @Query("term") term: String,
+        @Query("types") types: String = "artists",
+        @Query("limit") limit: Int = 10,
+        @Query("l") locale: String? = null
+    ): ResponseBody
+
     @GET("v1/catalog/{storefront}/search")
     suspend fun searchCatalogRaw(
         @Path("storefront") storefront: String,
@@ -564,6 +574,10 @@ interface AmpApiService {
         @Path("storefront") storefront: String,
         @Path("id") songId: String,
         @Query("include") include: String = "albums,artists,credits,lyrics,music-videos",
+        // Pide también el perfil de artista enlazado a cada persona de los créditos.
+        // Si el servidor no acepta estos parámetros se repite la petición sin ellos.
+        @Query("include[credits]") includeCredits: String? = null,
+        @Query("include[credit-artists]") includeCreditArtists: String? = null,
         @Query("extend") extend: String = "lyricsExcerpt,offers,audioTraits",
         @Query("extend[albums]") extendAlbums: String = "editorialVideo,editorialArtwork",
         @Query("fields[artists]") artistFields: String = "name,url,artwork",
