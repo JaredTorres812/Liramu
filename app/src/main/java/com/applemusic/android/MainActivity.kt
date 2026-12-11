@@ -834,7 +834,9 @@ private fun AppleMusicApp(
             onSessionCaptured = { userToken, devToken ->
                 showWebLogin = false
                 homeViewModel.onWebSessionCaptured(userToken, devToken)
-            }
+            },
+            // Al cambiar de cuenta no se rellena el Apple ID anterior.
+            prefillRememberedAppleId = !uiState.credentials.hasWebSession
         )
     }
 
