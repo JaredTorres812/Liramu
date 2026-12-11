@@ -1168,6 +1168,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun loadSongCredits(item: HomeItem): SongCreditsDetail? =
         runCatching { repository.loadSongCredits(item) }.getOrNull()
 
+    suspend fun resolveCreditArtistLinks(detail: SongCreditsDetail): SongCreditsDetail =
+        runCatching { repository.resolveCreditArtistLinks(detail) }.getOrDefault(detail)
+
     suspend fun loadLyrics(item: HomeItem): SongLyrics? =
         runCatching { repository.loadLyrics(item) }.getOrNull()
 
