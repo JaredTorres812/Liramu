@@ -26,3 +26,6 @@ google-services.json
 *.apk
 !releases/*.apk
 *.aab
+
+# Llave SOLO DE PRUEBA para los APK de debug (no es la llave oficial)
+!test-signing/liramu-test.jks

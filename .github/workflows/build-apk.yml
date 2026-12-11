@@ -1,0 +1,183 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # Opcional: si el repo tiene los secretos APPLE_TEAM_ID, APPLE_KEY_ID y APPLE_P8
+      # (contenido del .p8), se firma el Developer Token al compilar. Sin ellos se
+      # compila igual y la app usa el token que obtiene al iniciar sesión en la web.
+      - name: Write Apple Music credentials (optional)
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
+          APPLE_P8: ${{ secrets.APPLE_P8 }}
+        run: |
+          if [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_KEY_ID" ] && [ -n "$APPLE_P8" ]; then
+            printf '%s\n' "$APPLE_P8" > AuthKey_ci.p8
+            {
+              echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+              echo "APPLE_KEY_ID=$APPLE_KEY_ID"
+              echo "APPLE_P8_PATH=AuthKey_ci.p8"
+              echo "APPLE_STOREFRONT=mx"
+            } > apple_music.properties
+            echo "Apple Music credentials written."
+          else
+            echo "No Apple Music secrets; building without a bundled Developer Token."
+          fi
+
+      # Los APK de debug se firman con la llave SOLO DE PRUEBA de test-signing/ (nunca
+      # la oficial) y llevan el número de compilación como versionCode, para que cada
+      # APK de prueba se instale encima del anterior sin desinstalar.
+      - name: Build debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug -PliramuVersionCode=${{ github.run_number }}
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: liramu-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  # Publica el APK de prueba de cada PR (firmado con la llave de prueba) como una
+  # pre-release aparte, para poder bajarlo directo sin zip ni iniciar sesión.
+  # No toca la Release oficial ni el botón "Descargar APK" del README.
+  test-release:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK
+        uses: actions/download-artifact@v4
+        with:
+          name: liramu-debug-apk
+          path: apk
+
+      - name: Rename APK
+        run: |
+          mkdir -p dist
+          cp "$(ls apk/*.apk | head -n 1)" dist/Liramu-prueba.apk
+
+      - name: Publish test pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: prueba-pr-${{ github.event.pull_request.number }}
+          target_commitish: ${{ github.event.pull_request.head.sha }}
+          name: "Liramu prueba (PR #${{ github.event.pull_request.number }})"
+          prerelease: true
+          make_latest: false
+          body: |
+            APK de prueba del PR #${{ github.event.pull_request.number }}, compilado desde `${{ github.event.pull_request.head.sha }}`.
+
+            Va firmado con la llave fija de prueba: se instala encima de cualquier APK de prueba anterior. Para pasar desde la versión oficial de Liramu hay que desinstalarla antes.
+
+            > **Aviso:** Liramu es un proyecto independiente no afiliado ni relacionado con Apple Inc. Requiere una suscripción activa de Apple Music.
+          files: dist/Liramu-prueba.apk
+          overwrite_files: true
+
+  # Publica el APK firmado con la clave oficial de Liramu en una Release marcada como
+  # la más reciente, para que el botón "Descargar APK" del README siempre baje la
+  # última versión. Corre solo al subir cambios a main (o a mano) y necesita estos
+  # secretos del repo: LIRAMU_KEYSTORE_BASE64, LIRAMU_KEYSTORE_PASSWORD,
+  # LIRAMU_KEY_ALIAS y LIRAMU_KEY_PASSWORD.
+  publish:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Write release signing config
+        env:
+          KEYSTORE_BASE64: ${{ secrets.LIRAMU_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.LIRAMU_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.LIRAMU_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.LIRAMU_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Faltan los secretos de firma (LIRAMU_KEYSTORE_BASE64, LIRAMU_KEYSTORE_PASSWORD, LIRAMU_KEY_ALIAS, LIRAMU_KEY_PASSWORD). No se publica un APK sin la clave oficial."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > liramu-release.jks
+          {
+            echo "storeFile=liramu-release.jks"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > keystore.properties
+
+      - name: Write Apple Music credentials (optional)
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
+          APPLE_P8: ${{ secrets.APPLE_P8 }}
+        run: |
+          if [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_KEY_ID" ] && [ -n "$APPLE_P8" ]; then
+            printf '%s\n' "$APPLE_P8" > AuthKey_ci.p8
+            {
+              echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+              echo "APPLE_KEY_ID=$APPLE_KEY_ID"
+              echo "APPLE_P8_PATH=AuthKey_ci.p8"
+              echo "APPLE_STOREFRONT=mx"
+            } > apple_music.properties
+          fi
+
+      - name: Build signed release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/Liramu.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: "Liramu (compilación ${{ github.run_number }})"
+          prerelease: false
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            APK firmado de Liramu para Android 8.0+ (teléfono, tablet y Android Auto), compilado desde `${{ github.sha }}`.
+
+            > **Aviso:** Liramu es un proyecto independiente no afiliado ni relacionado con Apple Inc. Requiere una suscripción activa de Apple Music.
+          files: dist/Liramu.apk

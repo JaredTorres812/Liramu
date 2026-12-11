@@ -87,6 +87,7 @@ import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicVideo
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -457,6 +458,12 @@ fun ExpandedNowPlayingScreen(
     onToggleFavorite: (HomeItem, Boolean?) -> Unit = { _, _ -> },
     loadLyrics: suspend (HomeItem) -> SongLyrics? = { null },
     loadMotionArtwork: suspend (HomeItem) -> String? = { null },
+    loadMusicVideo: suspend (HomeItem) -> HomeItem? = { null },
+    onPlayMusicVideo: (HomeItem) -> Unit = {},
+    videoModeActive: Boolean = false,
+    loadMusicVideoSong: suspend (HomeItem) -> HomeItem? = { null },
+    onBackToSong: (HomeItem?) -> Unit = {},
+    onExitVideoMode: () -> Unit = {},
     loadAudioTraits: suspend (HomeItem) -> List<String> = { emptyList() },
     onSetAtmosMode: (AtmosPreferenceMode) -> Unit = {},
     onToggleShuffle: () -> Unit = {},
@@ -520,6 +527,15 @@ fun ExpandedNowPlayingScreen(
         item.type.equals("radio-episodes", ignoreCase = true) ||
         item.id.startsWith("ra.")
     val isLiveBroadcast = isRadioStream && playback.durationMs <= 0L
+
+    // Interruptor canción <-> video: en una canción, el botón aparece si Apple Music tiene su video;
+    // en un video, aparece encendido si se puede volver a la canción (modo video o canción del video).
+    var songMusicVideo by remember(item.id, item.catalogId, item.title, item.subtitle) { mutableStateOf<HomeItem?>(null) }
+    var videoSong by remember(item.id, item.catalogId, item.title, item.subtitle) { mutableStateOf<HomeItem?>(null) }
+    LaunchedEffect(item.id, item.catalogId, item.title, item.subtitle, isVideoContent, isLiveBroadcast) {
+        songMusicVideo = if (isVideoContent || isLiveBroadcast) null else loadMusicVideo(item)
+        videoSong = if (isVideoContent && !videoModeActive) loadMusicVideoSong(item) else null
+    }
 
     var centerMode by remember { mutableStateOf(NowPlayingCenterMode.ARTWORK) }
     LaunchedEffect(openLyricsNonce) {
@@ -1340,7 +1356,7 @@ fun ExpandedNowPlayingScreen(
         }
 
         val dockSection: @Composable () -> Unit = {
-            // 6. Barra inferior conectada: Aleatorio | Letra | Infinito | Repetir
+            // 6. Barra inferior conectada: Aleatorio | Letra | Video (interruptor) | Infinito | Repetir
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1397,6 +1413,45 @@ fun ExpandedNowPlayingScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Lyrics,
                                 contentDescription = "Letra",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Botón de video (interruptor): encendido = viendo el video o modo video activo.
+                val musicVideo = songMusicVideo
+                val songOfVideo = videoSong
+                val videoToggle: Pair<Boolean, () -> Unit>? = when {
+                    isLiveBroadcast -> null
+                    isVideoContent && (videoModeActive || songOfVideo != null) ->
+                        true to { onBackToSong(songOfVideo) }
+                    !isVideoContent && musicVideo != null ->
+                        videoModeActive to { onPlayMusicVideo(musicVideo) }
+                    !isVideoContent && videoModeActive ->
+                        true to onExitVideoMode
+                    else -> null
+                }
+                if (videoToggle != null) {
+                    val (videoOn, onVideoClick) = videoToggle
+                    Surface(
+                        shape = midDockShape,
+                        color = if (videoOn) skipBg else dockBg,
+                        contentColor = if (videoOn) skipFg else onPlayerPrimary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(dockHeight)
+                            .clip(midDockShape)
+                            .clickable(onClick = onVideoClick)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicVideo,
+                                contentDescription = when {
+                                    isVideoContent -> "Volver a la canción"
+                                    musicVideo != null -> "Ver el video musical"
+                                    else -> "Salir del modo video"
+                                },
                                 modifier = Modifier.size(22.dp)
                             )
                         }

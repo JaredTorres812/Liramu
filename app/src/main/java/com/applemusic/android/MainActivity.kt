@@ -257,6 +257,7 @@ private fun AppleMusicApp(
 ) {
     val uiState by homeViewModel.uiState.collectAsStateWithLifecycle()
     val playback by homeViewModel.playbackState.collectAsStateWithLifecycle()
+    val videoModeActive by homeViewModel.videoModeActive.collectAsStateWithLifecycle()
     val newState by homeViewModel.newState.collectAsStateWithLifecycle()
     val radioState by homeViewModel.radioState.collectAsStateWithLifecycle()
     val searchState by homeViewModel.searchState.collectAsStateWithLifecycle()
@@ -672,6 +673,12 @@ private fun AppleMusicApp(
                     onToggleFavorite = homeViewModel::toggleFavorite,
                     loadLyrics = homeViewModel::loadLyrics,
                     loadMotionArtwork = homeViewModel::loadSongMotionArtwork,
+                    loadMusicVideo = homeViewModel::loadSongMusicVideo,
+                    onPlayMusicVideo = homeViewModel::playSongMusicVideo,
+                    videoModeActive = videoModeActive,
+                    loadMusicVideoSong = homeViewModel::loadMusicVideoSong,
+                    onBackToSong = homeViewModel::backToSongFromVideo,
+                    onExitVideoMode = homeViewModel::exitVideoMode,
                     loadAudioTraits = homeViewModel::loadSongAudioTraits,
                     onSetAtmosMode = homeViewModel::setAtmosMode,
                     onToggleShuffle = homeViewModel::toggleShuffle,
