@@ -1174,6 +1174,13 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun loadSongMotionArtwork(item: HomeItem): String? =
         runCatching { repository.loadSongMotionArtwork(item) }.getOrNull()
 
+    /** Video musical de la canción que suena, o `null` si Apple Music no tiene uno. */
+    suspend fun loadSongMusicVideo(item: HomeItem): HomeItem? =
+        runCatching { repository.loadSongMusicVideo(item) }.getOrNull()
+
+    /** Reproduce dentro de Liramu el video musical de la canción (desde el inicio, como en Apple Music). */
+    fun playSongMusicVideo(video: HomeItem) = onPlayItem(video)
+
     suspend fun loadSongAudioTraits(item: HomeItem): List<String> =
         runCatching { repository.loadSongAudioTraits(item) }.getOrDefault(emptyList())
 

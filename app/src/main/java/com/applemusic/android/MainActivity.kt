@@ -672,6 +672,8 @@ private fun AppleMusicApp(
                     onToggleFavorite = homeViewModel::toggleFavorite,
                     loadLyrics = homeViewModel::loadLyrics,
                     loadMotionArtwork = homeViewModel::loadSongMotionArtwork,
+                    loadMusicVideo = homeViewModel::loadSongMusicVideo,
+                    onPlayMusicVideo = homeViewModel::playSongMusicVideo,
                     loadAudioTraits = homeViewModel::loadSongAudioTraits,
                     onSetAtmosMode = homeViewModel::setAtmosMode,
                     onToggleShuffle = homeViewModel::toggleShuffle,
