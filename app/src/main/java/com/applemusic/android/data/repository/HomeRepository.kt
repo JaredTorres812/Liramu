@@ -30,6 +30,8 @@ import com.applemusic.android.data.web.WebHomeParser
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -97,7 +99,12 @@ class HomeRepository(
     private val detailCache = ConcurrentHashMap<String, CachedEntry<AlbumDetail>>()
     private val lyricsCache = ConcurrentHashMap<String, SongLyrics>()
     private val creditsCache = ConcurrentHashMap<String, SongCreditsDetail>()
+    /** Nombre de crédito normalizado → id de artista ("" = no tiene perfil). */
+    private val creditArtistLookupCache = ConcurrentHashMap<String, String>()
     private val songMotionCache = ConcurrentHashMap<String, String>()
+    private data class SongVideoLookup(val item: HomeItem?)
+    private val songVideoCache = ConcurrentHashMap<String, SongVideoLookup>()
+    private val videoSongCache = ConcurrentHashMap<String, SongVideoLookup>()
 
     fun loadCachedHomeFeed(): List<HomeSection>? {
         val sf = tokenManager.getCredentials().storefront.ifBlank { DEFAULT_STOREFRONT }
@@ -225,6 +232,8 @@ class HomeRepository(
         lyricsCache.clear()
         creditsCache.clear()
         songMotionCache.clear()
+        songVideoCache.clear()
+        videoSongCache.clear()
         artistCache.clear()
         diskCacheDir?.listFiles()?.forEach { runCatching { it.delete() } }
     }
@@ -1725,7 +1734,7 @@ class HomeRepository(
         val creds = tokenManager.getCredentials()
         val sf = creds.storefront.ifBlank { DEFAULT_STOREFRONT }
         val songId = resolveCatalogSongId(item) ?: return null
-        val cacheKey = "credits_v2_${sf}_$songId"
+        val cacheKey = "credits_v3_${sf}_$songId"
         creditsCache[cacheKey]?.let { return it }
         readDiskCache(cacheKey, LYRICS_CACHE_TTL_MS)?.let { cached ->
             MediaDetailsParser.parseSongCredits(cached)?.let {
@@ -1733,12 +1742,67 @@ class HomeRepository(
                 return it
             }
         }
+        val localeTag = locale()
         val body = runCatching {
-            ampApiService.getSongDetailsAndCreditsRaw(sf, songId, locale = locale()).string()
+            ampApiService.getSongDetailsAndCreditsRaw(
+                sf, songId,
+                includeCredits = "credit-artists",
+                includeCreditArtists = "artists",
+                locale = localeTag
+            ).string()
+        }.recoverCatching { err ->
+            // El servidor puede rechazar los include anidados: repetimos la petición de siempre.
+            if (err is HttpException && err.code() in 400..499 && err.code() != 401 && err.code() != 403) {
+                ampApiService.getSongDetailsAndCreditsRaw(sf, songId, locale = localeTag).string()
+            } else throw err
         }.onFailure { Log.w(TAG, "loadSongCredits error", it) }.getOrNull() ?: return null
         writeDiskCache(cacheKey, body)
         extractAlbumMotionFromSongJson(body)?.let { songMotionCache["${sf}_$songId"] = it }
         return MediaDetailsParser.parseSongCredits(body)?.also { creditsCache[cacheKey] = it }
+    }
+
+    /**
+     * Para las personas de los créditos que el catálogo no enlazó con un perfil, busca un artista
+     * con exactamente el mismo nombre. Solo enlaza si hay una única coincidencia exacta; si no,
+     * el nombre se queda sin enlace. Los resultados se guardan en memoria por nombre.
+     */
+    suspend fun resolveCreditArtistLinks(detail: SongCreditsDetail): SongCreditsDetail = coroutineScope {
+        val sf = tokenManager.getCredentials().storefront.ifBlank { DEFAULT_STOREFRONT }
+        val localeTag = locale()
+        val pending = detail.groups.flatMap { it.people }
+            .filter { it.artistId == null }
+            .map { it.name }
+            .distinctBy { MediaDetailsParser.normalizeCreditName(it) }
+            .filter { MediaDetailsParser.normalizeCreditName(it).isNotEmpty() }
+        if (pending.isEmpty()) return@coroutineScope detail
+
+        val gate = Semaphore(4)
+        val found = pending.map { name ->
+            async {
+                val key = "${sf}_${MediaDetailsParser.normalizeCreditName(name)}"
+                creditArtistLookupCache[key]?.let { return@async name to it.ifEmpty { null } }
+                val result = gate.withPermit {
+                    runCatching {
+                        val body = ampApiService.searchArtistsRaw(sf, name, locale = localeTag).string()
+                        MediaDetailsParser.pickExactArtistMatch(body, name)
+                    }.onFailure { Log.w(TAG, "credit artist lookup failed", it) }
+                }
+                // Solo guardamos respuestas reales (también "no hay perfil"), no fallos de red.
+                if (result.isSuccess) creditArtistLookupCache[key] = result.getOrNull().orEmpty()
+                name to result.getOrNull()
+            }
+        }.awaitAll()
+            .mapNotNull { (n, id) -> id?.let { MediaDetailsParser.normalizeCreditName(n) to it } }
+            .toMap()
+        if (found.isEmpty()) return@coroutineScope detail
+        detail.copy(
+            groups = detail.groups.map { g ->
+                g.copy(people = g.people.map { p ->
+                    if (p.artistId != null) p
+                    else found[MediaDetailsParser.normalizeCreditName(p.name)]?.let { p.copy(artistId = it) } ?: p
+                })
+            }
+        )
     }
 
     /** Obtiene la portada animada HLS (`motionDetailSquare`) del álbum de una canción en reproducción. */
@@ -1780,6 +1844,81 @@ class HomeRepository(
         }
         songMotionCache[cacheKey] = ""
         return null
+    }
+
+    /**
+     * Video musical de la canción que suena. Primero lo toma de la relación `music-videos` de la ficha
+     * de la canción (la misma respuesta que ya se pide para créditos y portada animada, cacheada en disco);
+     * si Apple no la trae, busca en el catálogo un video con el mismo título y artista. `null` = no hay video.
+     */
+    suspend fun loadSongMusicVideo(item: HomeItem): HomeItem? {
+        val lowerType = item.type.lowercase()
+        if (lowerType.contains("video") || lowerType.contains("movie")) return null
+        val creds = tokenManager.getCredentials()
+        val sf = creds.storefront.ifBlank { DEFAULT_STOREFRONT }
+        val songId = resolveCatalogSongId(item) ?: return null
+        val cacheKey = "${sf}_$songId"
+        songVideoCache[cacheKey]?.let { return it.item }
+
+        val creditsKey = "credits_v2_$cacheKey"
+        val body = readDiskCache(creditsKey, LYRICS_CACHE_TTL_MS)
+            ?: runCatching {
+                ampApiService.getSongDetailsAndCreditsRaw(sf, songId, locale = locale()).string()
+            }.onFailure { Log.w(TAG, "loadSongMusicVideo song error", it) }
+                .getOrNull()?.also { writeDiskCache(creditsKey, it) }
+
+        var video = body?.let { MediaDetailsParser.parseSongMusicVideo(it) }
+        if (video == null) {
+            val song = body?.let { MediaDetailsParser.parseSongCredits(it) }
+            val title = song?.title?.takeIf { it.isNotBlank() } ?: item.title
+            val artist = song?.artistName?.takeIf { it.isNotBlank() } ?: item.subtitle
+            if (title.isNotBlank()) {
+                val searchBody = runCatching {
+                    ampApiService.searchCatalogRaw(
+                        storefront = sf,
+                        term = "$title $artist".trim(),
+                        types = "music-videos",
+                        limit = 5,
+                        locale = locale()
+                    ).string()
+                }.onFailure { Log.w(TAG, "loadSongMusicVideo search error", it) }.getOrNull()
+                video = searchBody?.let { MediaDetailsParser.parseMusicVideoSearchMatch(it, title, artist) }
+            }
+            // Si no hubo respuesta de red, no recordar "sin video" para volver a intentarlo después.
+            if (body == null && video == null) return null
+        }
+        songVideoCache[cacheKey] = SongVideoLookup(video)
+        return video
+    }
+
+    /**
+     * Canción de un video musical (para volver del video a la canción). Usa la relación `songs` del
+     * video y, si Apple no la trae, busca una canción con el mismo título y artista. `null` = no hay.
+     */
+    suspend fun loadMusicVideoSong(video: HomeItem): HomeItem? {
+        val videoId = (video.catalogId ?: video.id).takeIf { it.isNotBlank() && it.all(Char::isDigit) } ?: return null
+        val sf = tokenManager.getCredentials().storefront.ifBlank { DEFAULT_STOREFRONT }
+        val cacheKey = "${sf}_$videoId"
+        videoSongCache[cacheKey]?.let { return it.item }
+        val body = runCatching {
+            ampApiService.getMusicVideoDetailsRaw(sf, videoId, include = "songs,albums,artists", locale = locale()).string()
+        }.onFailure { Log.w(TAG, "loadMusicVideoSong error", it) }.getOrNull()
+        var song = body?.let { MediaDetailsParser.parseMusicVideoSong(it) }
+        if (song == null && video.title.isNotBlank()) {
+            val searchBody = runCatching {
+                ampApiService.searchCatalogRaw(
+                    storefront = sf,
+                    term = "${video.title} ${video.subtitle}".trim(),
+                    types = "songs",
+                    limit = 5,
+                    locale = locale()
+                ).string()
+            }.getOrNull()
+            song = searchBody?.let { MediaDetailsParser.parseSongSearchMatch(it, video.title, video.subtitle) }
+            if (body == null && searchBody == null) return null
+        }
+        videoSongCache[cacheKey] = SongVideoLookup(song)
+        return song
     }
 
     suspend fun loadSongAudioTraits(item: HomeItem): List<String> =

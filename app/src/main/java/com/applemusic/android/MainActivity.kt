@@ -257,6 +257,7 @@ private fun AppleMusicApp(
 ) {
     val uiState by homeViewModel.uiState.collectAsStateWithLifecycle()
     val playback by homeViewModel.playbackState.collectAsStateWithLifecycle()
+    val videoModeActive by homeViewModel.videoModeActive.collectAsStateWithLifecycle()
     val newState by homeViewModel.newState.collectAsStateWithLifecycle()
     val radioState by homeViewModel.radioState.collectAsStateWithLifecycle()
     val searchState by homeViewModel.searchState.collectAsStateWithLifecycle()
@@ -672,6 +673,12 @@ private fun AppleMusicApp(
                     onToggleFavorite = homeViewModel::toggleFavorite,
                     loadLyrics = homeViewModel::loadLyrics,
                     loadMotionArtwork = homeViewModel::loadSongMotionArtwork,
+                    loadMusicVideo = homeViewModel::loadSongMusicVideo,
+                    onPlayMusicVideo = homeViewModel::playSongMusicVideo,
+                    videoModeActive = videoModeActive,
+                    loadMusicVideoSong = homeViewModel::loadMusicVideoSong,
+                    onBackToSong = homeViewModel::backToSongFromVideo,
+                    onExitVideoMode = homeViewModel::exitVideoMode,
                     loadAudioTraits = homeViewModel::loadSongAudioTraits,
                     onSetAtmosMode = homeViewModel::setAtmosMode,
                     onToggleShuffle = homeViewModel::toggleShuffle,
@@ -834,7 +841,9 @@ private fun AppleMusicApp(
             onSessionCaptured = { userToken, devToken ->
                 showWebLogin = false
                 homeViewModel.onWebSessionCaptured(userToken, devToken)
-            }
+            },
+            // Al cambiar de cuenta no se rellena el Apple ID anterior.
+            prefillRememberedAppleId = !uiState.credentials.hasWebSession
         )
     }
 
@@ -907,6 +916,7 @@ private fun AppleMusicApp(
         SongCreditsBottomSheet(
             seed = cItem,
             loadCredits = homeViewModel::loadSongCredits,
+            resolveArtistLinks = homeViewModel::resolveCreditArtistLinks,
             onNavigateArtist = { artistId, name ->
                 routeFromActions(
                     HomeItem(id = artistId, type = "artists", title = name, subtitle = "", artworkUrl = null),
