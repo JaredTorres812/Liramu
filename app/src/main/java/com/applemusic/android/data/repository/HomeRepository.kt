@@ -98,6 +98,8 @@ class HomeRepository(
     private val lyricsCache = ConcurrentHashMap<String, SongLyrics>()
     private val creditsCache = ConcurrentHashMap<String, SongCreditsDetail>()
     private val songMotionCache = ConcurrentHashMap<String, String>()
+    private data class SongVideoLookup(val video: HomeItem?)
+    private val songVideoCache = ConcurrentHashMap<String, SongVideoLookup>()
 
     fun loadCachedHomeFeed(): List<HomeSection>? {
         val sf = tokenManager.getCredentials().storefront.ifBlank { DEFAULT_STOREFRONT }
@@ -225,6 +227,7 @@ class HomeRepository(
         lyricsCache.clear()
         creditsCache.clear()
         songMotionCache.clear()
+        songVideoCache.clear()
         artistCache.clear()
         diskCacheDir?.listFiles()?.forEach { runCatching { it.delete() } }
     }
@@ -1780,6 +1783,51 @@ class HomeRepository(
         }
         songMotionCache[cacheKey] = ""
         return null
+    }
+
+    /**
+     * Video musical de la canción que suena. Primero lo toma de la relación `music-videos` de la ficha
+     * de la canción (la misma respuesta que ya se pide para créditos y portada animada, cacheada en disco);
+     * si Apple no la trae, busca en el catálogo un video con el mismo título y artista. `null` = no hay video.
+     */
+    suspend fun loadSongMusicVideo(item: HomeItem): HomeItem? {
+        val lowerType = item.type.lowercase()
+        if (lowerType.contains("video") || lowerType.contains("movie")) return null
+        val creds = tokenManager.getCredentials()
+        val sf = creds.storefront.ifBlank { DEFAULT_STOREFRONT }
+        val songId = resolveCatalogSongId(item) ?: return null
+        val cacheKey = "${sf}_$songId"
+        songVideoCache[cacheKey]?.let { return it.video }
+
+        val creditsKey = "credits_v2_$cacheKey"
+        val body = readDiskCache(creditsKey, LYRICS_CACHE_TTL_MS)
+            ?: runCatching {
+                ampApiService.getSongDetailsAndCreditsRaw(sf, songId, locale = locale()).string()
+            }.onFailure { Log.w(TAG, "loadSongMusicVideo song error", it) }
+                .getOrNull()?.also { writeDiskCache(creditsKey, it) }
+
+        var video = body?.let { MediaDetailsParser.parseSongMusicVideo(it) }
+        if (video == null) {
+            val song = body?.let { MediaDetailsParser.parseSongCredits(it) }
+            val title = song?.title?.takeIf { it.isNotBlank() } ?: item.title
+            val artist = song?.artistName?.takeIf { it.isNotBlank() } ?: item.subtitle
+            if (title.isNotBlank()) {
+                val searchBody = runCatching {
+                    ampApiService.searchCatalogRaw(
+                        storefront = sf,
+                        term = "$title $artist".trim(),
+                        types = "music-videos",
+                        limit = 5,
+                        locale = locale()
+                    ).string()
+                }.onFailure { Log.w(TAG, "loadSongMusicVideo search error", it) }.getOrNull()
+                video = searchBody?.let { MediaDetailsParser.parseMusicVideoSearchMatch(it, title, artist) }
+            }
+            // Si no hubo respuesta de red, no recordar "sin video" para volver a intentarlo después.
+            if (body == null && video == null) return null
+        }
+        songVideoCache[cacheKey] = SongVideoLookup(video)
+        return video
     }
 
     suspend fun loadSongAudioTraits(item: HomeItem): List<String> =

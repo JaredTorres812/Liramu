@@ -87,6 +87,7 @@ import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicVideo
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -457,6 +458,8 @@ fun ExpandedNowPlayingScreen(
     onToggleFavorite: (HomeItem, Boolean?) -> Unit = { _, _ -> },
     loadLyrics: suspend (HomeItem) -> SongLyrics? = { null },
     loadMotionArtwork: suspend (HomeItem) -> String? = { null },
+    loadMusicVideo: suspend (HomeItem) -> HomeItem? = { null },
+    onPlayMusicVideo: (HomeItem) -> Unit = {},
     loadAudioTraits: suspend (HomeItem) -> List<String> = { emptyList() },
     onSetAtmosMode: (AtmosPreferenceMode) -> Unit = {},
     onToggleShuffle: () -> Unit = {},
@@ -520,6 +523,12 @@ fun ExpandedNowPlayingScreen(
         item.type.equals("radio-episodes", ignoreCase = true) ||
         item.id.startsWith("ra.")
     val isLiveBroadcast = isRadioStream && playback.durationMs <= 0L
+
+    // Video musical de la canción que suena: el botón del video solo aparece si Apple Music tiene uno.
+    var songMusicVideo by remember(item.id, item.catalogId, item.title, item.subtitle) { mutableStateOf<HomeItem?>(null) }
+    LaunchedEffect(item.id, item.catalogId, item.title, item.subtitle, isVideoContent, isLiveBroadcast) {
+        songMusicVideo = if (isVideoContent || isLiveBroadcast) null else loadMusicVideo(item)
+    }
 
     var centerMode by remember { mutableStateOf(NowPlayingCenterMode.ARTWORK) }
     LaunchedEffect(openLyricsNonce) {
@@ -1340,7 +1349,7 @@ fun ExpandedNowPlayingScreen(
         }
 
         val dockSection: @Composable () -> Unit = {
-            // 6. Barra inferior conectada: Aleatorio | Letra | Infinito | Repetir
+            // 6. Barra inferior conectada: Aleatorio | Letra | Video (si existe) | Infinito | Repetir
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1397,6 +1406,28 @@ fun ExpandedNowPlayingScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Lyrics,
                                 contentDescription = "Letra",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+
+                val musicVideo = songMusicVideo
+                if (!isVideoContent && !isLiveBroadcast && musicVideo != null) {
+                    Surface(
+                        shape = midDockShape,
+                        color = dockBg,
+                        contentColor = onPlayerPrimary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(dockHeight)
+                            .clip(midDockShape)
+                            .clickable { onPlayMusicVideo(musicVideo) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicVideo,
+                                contentDescription = "Ver el video musical",
                                 modifier = Modifier.size(22.dp)
                             )
                         }
