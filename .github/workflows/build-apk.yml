@@ -47,10 +47,13 @@ jobs:
             echo "No Apple Music secrets; building without a bundled Developer Token."
           fi
 
+      # Los APK de debug se firman con la llave SOLO DE PRUEBA de test-signing/ (nunca
+      # la oficial) y llevan el número de compilación como versionCode, para que cada
+      # APK de prueba se instale encima del anterior sin desinstalar.
       - name: Build debug APK
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
+          ./gradlew --no-daemon assembleDebug -PliramuVersionCode=${{ github.run_number }}
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -60,7 +63,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Publica el APK de prueba de cada PR (firmado con la llave de debug) como una
+  # Publica el APK de prueba de cada PR (firmado con la llave de prueba) como una
   # pre-release aparte, para poder bajarlo directo sin zip ni iniciar sesión.
   # No toca la Release oficial ni el botón "Descargar APK" del README.
   test-release:
@@ -92,7 +95,7 @@ jobs:
           body: |
             APK de prueba del PR #${{ github.event.pull_request.number }}, compilado desde `${{ github.event.pull_request.head.sha }}`.
 
-            Va firmado con una llave de prueba: para instalarlo hay que desinstalar antes la versión oficial de Liramu.
+            Va firmado con la llave fija de prueba: se instala encima de cualquier APK de prueba anterior. Para pasar desde la versión oficial de Liramu hay que desinstalarla antes.
 
             > **Aviso:** Liramu es un proyecto independiente no afiliado ni relacionado con Apple Inc. Requiere una suscripción activa de Apple Music.
           files: dist/Liramu-prueba.apk
