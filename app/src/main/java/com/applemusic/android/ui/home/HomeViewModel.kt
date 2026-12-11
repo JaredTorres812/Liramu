@@ -122,6 +122,24 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
     val playbackState: StateFlow<PlaybackUiState> = playerManager.state
 
+    /** Interruptor canción <-> video musical (mismo minuto, y se mantiene en video por la cola). */
+    private val songVideoSwitcher = SongVideoSwitcher(
+        scope = viewModelScope,
+        state = playerManager.state,
+        play = { call ->
+            playerManager.playItem(
+                item = call.item,
+                container = call.container,
+                startIndex = call.startIndex,
+                shuffle = call.shuffle,
+                preloadedTracks = call.preloadedTracks
+            )
+        },
+        seekTo = { playerManager.seekTo(it) },
+        findVideo = { song -> runCatching { repository.loadSongMusicVideo(song) }.getOrNull() }
+    )
+    val videoModeActive: StateFlow<Boolean> = songVideoSwitcher.active
+
     private val _newState = MutableStateFlow(HomeUiState(isLoading = true))
     val newState: StateFlow<HomeUiState> = _newState.asStateFlow()
 
@@ -752,6 +770,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val preloadedTracks = repository.getCachedContainerTracks(container?.id)
+        songVideoSwitcher.onExternalPlay(
+            SongVideoSwitcher.PlayCall(item, container, startIndex, shuffle, preloadedTracks)
+        )
         playerManager.playItem(
             item = item,
             container = container,
@@ -777,6 +798,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             subtitle = first.subtitle,
             artworkUrl = first.artworkUrl
         )
+        songVideoSwitcher.onExternalPlay(SongVideoSwitcher.PlayCall(first, container, safeIdx, shuffle, tracks))
         playerManager.playItem(
             item = first,
             container = container,
@@ -787,8 +809,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun togglePlayPause() = playerManager.togglePlayPause()
-    fun skipNext() = playerManager.skipNext()
-    fun skipPrevious() = playerManager.skipPrevious()
+    fun skipNext() {
+        if (!songVideoSwitcher.skipNext()) playerManager.skipNext()
+    }
+    fun skipPrevious() {
+        if (!songVideoSwitcher.skipPrevious()) playerManager.skipPrevious()
+    }
     fun seekTo(positionMs: Long) = playerManager.seekTo(positionMs)
     fun attachVideoHost(host: android.view.ViewGroup, isFallback: Boolean = false) =
         playerManager.attachVideoHost(host, isFallback)
@@ -807,6 +833,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startStation(item: HomeItem) {
+        songVideoSwitcher.exitVideoMode()
         playerManager.startStationForItem(item)
         showFeedback("Creando estación de ${item.title}...")
     }
@@ -1178,8 +1205,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun loadSongMusicVideo(item: HomeItem): HomeItem? =
         runCatching { repository.loadSongMusicVideo(item) }.getOrNull()
 
-    /** Reproduce dentro de Liramu el video musical de la canción (desde el inicio, como en Apple Music). */
-    fun playSongMusicVideo(video: HomeItem) = onPlayItem(video)
+    /** Canción de un video musical, o `null` si no se encuentra. */
+    suspend fun loadMusicVideoSong(video: HomeItem): HomeItem? =
+        runCatching { repository.loadMusicVideoSong(video) }.getOrNull()
+
+    /** Pasa de la canción al video musical, en el mismo minuto, y activa el modo video. */
+    fun playSongMusicVideo(video: HomeItem) = songVideoSwitcher.enterVideo(video)
+
+    /** Del video a la canción, en el mismo minuto. [song] es la canción del video si se abrió suelto. */
+    fun backToSongFromVideo(song: HomeItem?) = songVideoSwitcher.backToSong(song)
+
+    fun exitVideoMode() = songVideoSwitcher.exitVideoMode()
 
     suspend fun loadSongAudioTraits(item: HomeItem): List<String> =
         runCatching { repository.loadSongAudioTraits(item) }.getOrDefault(emptyList())

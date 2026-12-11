@@ -460,6 +460,10 @@ fun ExpandedNowPlayingScreen(
     loadMotionArtwork: suspend (HomeItem) -> String? = { null },
     loadMusicVideo: suspend (HomeItem) -> HomeItem? = { null },
     onPlayMusicVideo: (HomeItem) -> Unit = {},
+    videoModeActive: Boolean = false,
+    loadMusicVideoSong: suspend (HomeItem) -> HomeItem? = { null },
+    onBackToSong: (HomeItem?) -> Unit = {},
+    onExitVideoMode: () -> Unit = {},
     loadAudioTraits: suspend (HomeItem) -> List<String> = { emptyList() },
     onSetAtmosMode: (AtmosPreferenceMode) -> Unit = {},
     onToggleShuffle: () -> Unit = {},
@@ -524,10 +528,13 @@ fun ExpandedNowPlayingScreen(
         item.id.startsWith("ra.")
     val isLiveBroadcast = isRadioStream && playback.durationMs <= 0L
 
-    // Video musical de la canción que suena: el botón del video solo aparece si Apple Music tiene uno.
+    // Interruptor canción <-> video: en una canción, el botón aparece si Apple Music tiene su video;
+    // en un video, aparece encendido si se puede volver a la canción (modo video o canción del video).
     var songMusicVideo by remember(item.id, item.catalogId, item.title, item.subtitle) { mutableStateOf<HomeItem?>(null) }
+    var videoSong by remember(item.id, item.catalogId, item.title, item.subtitle) { mutableStateOf<HomeItem?>(null) }
     LaunchedEffect(item.id, item.catalogId, item.title, item.subtitle, isVideoContent, isLiveBroadcast) {
         songMusicVideo = if (isVideoContent || isLiveBroadcast) null else loadMusicVideo(item)
+        videoSong = if (isVideoContent && !videoModeActive) loadMusicVideoSong(item) else null
     }
 
     var centerMode by remember { mutableStateOf(NowPlayingCenterMode.ARTWORK) }
@@ -1349,7 +1356,7 @@ fun ExpandedNowPlayingScreen(
         }
 
         val dockSection: @Composable () -> Unit = {
-            // 6. Barra inferior conectada: Aleatorio | Letra | Video (si existe) | Infinito | Repetir
+            // 6. Barra inferior conectada: Aleatorio | Letra | Video (interruptor) | Infinito | Repetir
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1412,22 +1419,39 @@ fun ExpandedNowPlayingScreen(
                     }
                 }
 
+                // Botón de video (interruptor): encendido = viendo el video o modo video activo.
                 val musicVideo = songMusicVideo
-                if (!isVideoContent && !isLiveBroadcast && musicVideo != null) {
+                val songOfVideo = videoSong
+                val videoToggle: Pair<Boolean, () -> Unit>? = when {
+                    isLiveBroadcast -> null
+                    isVideoContent && (videoModeActive || songOfVideo != null) ->
+                        true to { onBackToSong(songOfVideo) }
+                    !isVideoContent && musicVideo != null ->
+                        videoModeActive to { onPlayMusicVideo(musicVideo) }
+                    !isVideoContent && videoModeActive ->
+                        true to onExitVideoMode
+                    else -> null
+                }
+                if (videoToggle != null) {
+                    val (videoOn, onVideoClick) = videoToggle
                     Surface(
                         shape = midDockShape,
-                        color = dockBg,
-                        contentColor = onPlayerPrimary,
+                        color = if (videoOn) skipBg else dockBg,
+                        contentColor = if (videoOn) skipFg else onPlayerPrimary,
                         modifier = Modifier
                             .weight(1f)
                             .height(dockHeight)
                             .clip(midDockShape)
-                            .clickable { onPlayMusicVideo(musicVideo) }
+                            .clickable(onClick = onVideoClick)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.MusicVideo,
-                                contentDescription = "Ver el video musical",
+                                contentDescription = when {
+                                    isVideoContent -> "Volver a la canción"
+                                    musicVideo != null -> "Ver el video musical"
+                                    else -> "Salir del modo video"
+                                },
                                 modifier = Modifier.size(22.dp)
                             )
                         }
