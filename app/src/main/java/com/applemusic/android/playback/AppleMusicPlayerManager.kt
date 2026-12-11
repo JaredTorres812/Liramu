@@ -1841,7 +1841,11 @@ class AppleMusicPlayerManager(
             (function(){
               var d = document.documentElement;
               if (!d) return;
-              var st = document.getElementById('am-cloak-css') || document.createElement('style');
+              // Ya instalada: no volver a escribirla. Reescribir esta hoja varias veces por segundo obligaba a
+              // recalcular los estilos de toda la página de music.apple.com y frenaba al reproductor (tirones).
+              var prev = document.getElementById('am-cloak-css');
+              if (prev && prev.isConnected) return;
+              var st = prev || document.createElement('style');
               st.id = 'am-cloak-css';
               st.textContent =
                 'html, body { background:#000 !important; margin:0 !important; padding:0 !important; overflow:hidden !important; }' +
@@ -1873,9 +1877,12 @@ class AppleMusicPlayerManager(
                     document.body.appendChild(stage);
                   }
                   if (mk && stage) {
-                    try { mk.videoContainerElement = stage; } catch (e) {}
+                    try { if (mk.videoContainerElement !== stage) mk.videoContainerElement = stage; } catch (e) {}
                   }
-                  if (stage) stage.style.display = show ? 'flex' : 'none';
+                  if (stage) {
+                    var wantDisplay = show ? 'flex' : 'none';
+                    if (stage.style.display !== wantDisplay) stage.style.display = wantDisplay;
+                  }
                   var rawVid = document.getElementById('apple-music-video-player') || document.querySelector('video');
                   var vid = (rawVid && rawVid.tagName !== 'VIDEO' && rawVid.shadowRoot)
                     ? (rawVid.shadowRoot.querySelector('video') || rawVid)
@@ -1887,7 +1894,8 @@ class AppleMusicPlayerManager(
                   }
                   if (vid && !vid.__amHookedEvents) {
                     vid.__amHookedEvents = true;
-                    ['loadeddata', 'canplay', 'playing', 'resize', 'timeupdate'].forEach(function(ev) {
+                    // Sin 'timeupdate': la posición ya se envía aparte y ese evento disparaba el estado completo ~4 veces por segundo.
+                    ['loadeddata', 'canplay', 'playing', 'resize'].forEach(function(ev) {
                       vid.addEventListener(ev, function() {
                         if (window.__amEmitState) window.__amEmitState();
                       });
@@ -2191,14 +2199,15 @@ class AppleMusicPlayerManager(
                 try {
                   mk.addEventListener('playbackStateDidChange', emit);
                   mk.addEventListener('mediaItemDidChange', emit);
-                  mk.addEventListener('playbackTimeDidChange', emit);
                   mk.addEventListener('queueItemsDidChange', serializeQueue);
                   mk.addEventListener('queuePositionDidChange', serializeQueue);
                   mk.addEventListener('autoplayEnabledDidChange', serializeQueue);
                   mk.addEventListener('repeatModeDidChange', serializeQueue);
                   mk.addEventListener('shuffleModeDidChange', serializeQueue);
                 } catch (e) {}
-                setInterval(emit, 350);
+                // Respaldo periódico del estado completo; los cambios reales llegan por los eventos de arriba
+                // y la posición por el bucle ligero de abajo (antes eran ~7 llamadas por segundo al lado nativo).
+                setInterval(emit, 1000);
                 setInterval(function() {
                   try {
                     if (window.__amSwitchingQueue) return;
@@ -2218,7 +2227,7 @@ class AppleMusicPlayerManager(
                       AMPlayerBridge.onTime(pos, dur);
                     }
                   } catch (e) {}
-                }, 100);
+                }, 250);
                 AMPlayerBridge.onReady();
               }
               init();
