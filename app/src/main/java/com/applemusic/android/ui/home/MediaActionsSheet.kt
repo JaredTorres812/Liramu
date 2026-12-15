@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -1066,6 +1067,7 @@ fun AddToPlaylistBottomSheet(
 fun SongCreditsBottomSheet(
     seed: HomeItem,
     loadCredits: suspend (HomeItem) -> SongCreditsDetail?,
+    resolveArtistLinks: suspend (SongCreditsDetail) -> SongCreditsDetail = { it },
     onNavigateArtist: (artistId: String, name: String) -> Unit,
     onNavigateAlbum: (albumId: String) -> Unit,
     onDismiss: () -> Unit
@@ -1075,8 +1077,15 @@ fun SongCreditsBottomSheet(
     var loading by remember(seed.id) { mutableStateOf(true) }
 
     LaunchedEffect(seed.id) {
-        credits = loadCredits(seed)
+        val first = loadCredits(seed)
+        credits = first
         loading = false
+        // Los créditos se muestran de inmediato; después se enlazan con su perfil los nombres
+        // que el catálogo no trajo enlazados.
+        if (first != null && first.groups.any { g -> g.people.any { it.artistId == null } }) {
+            val linked = runCatching { resolveArtistLinks(first) }.getOrNull()
+            if (linked != null && linked != first) credits = linked
+        }
     }
 
     ModalBottomSheet(
@@ -1267,6 +1276,13 @@ fun SongCreditsBottomSheet(
                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
                                                         }
+                                                    }
+                                                    if (person.artistId != null) {
+                                                        Icon(
+                                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                            contentDescription = "Ver perfil de ${person.name}",
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
                                                     }
                                                 }
                                             }

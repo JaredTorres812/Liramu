@@ -1302,4 +1302,60 @@ class WebHomeParserTest {
         assertEquals("ra.a-1854923384", item.id)
         assertEquals("1854923384", item.catalogId)
     }
+
+    @Test
+    fun `credit artists link to their profile from relationship url or song artist`() {
+        val body = """
+            {
+              "data": [{
+                "id": "1", "type": "songs",
+                "attributes": {"name": "Canción", "artistName": "Bad Bunny"},
+                "relationships": {
+                  "artists": {"data": [{"id": "1126808565", "type": "artists"}]},
+                  "credits": {"data": [{"id": "c1", "type": "credits"}]}
+                }
+              }],
+              "resources": {
+                "artists": {"1126808565": {"id": "1126808565", "type": "artists", "attributes": {"name": "Bad Bunny"}}},
+                "credits": {"c1": {"id": "c1", "type": "credits", "attributes": {"title": "Intérpretes"},
+                  "relationships": {"credit-artists": {"data": [
+                    {"id": "a", "type": "credit-artists"},
+                    {"id": "b", "type": "credit-artists"},
+                    {"id": "d", "type": "credit-artists"},
+                    {"id": "e", "type": "credit-artists"}
+                  ]}}}},
+                "credit-artists": {
+                  "a": {"id": "a", "type": "credit-artists", "attributes": {"name": "Tainy"},
+                        "relationships": {"artists": {"data": [{"id": "555", "type": "artists"}]}}},
+                  "b": {"id": "b", "type": "credit-artists",
+                        "attributes": {"name": "MAG", "url": "https://music.apple.com/mx/artist/mag/777"}},
+                  "d": {"id": "d", "type": "credit-artists", "attributes": {"name": "bad bunny"}},
+                  "e": {"id": "e", "type": "credit-artists", "attributes": {"name": "Ingeniero Sin Perfil"}}
+                }
+              }
+            }
+        """.trimIndent()
+        val people = com.applemusic.android.data.model.MediaDetailsParser.parseSongCredits(body)!!.groups.single().people
+        assertEquals("555", people[0].artistId)
+        assertEquals("777", people[1].artistId)
+        assertEquals("1126808565", people[2].artistId)
+        assertNull(people[3].artistId)
+    }
+
+    @Test
+    fun `credit artist search only links a single exact name match`() {
+        val p = com.applemusic.android.data.model.MediaDetailsParser
+        val unique = """{"results":{"artists":{"data":[
+            {"id":"1","attributes":{"name":"Beyoncé"}},
+            {"id":"2","attributes":{"name":"Beyoncé & JAY-Z"}}]}}}"""
+        assertEquals("1", p.pickExactArtistMatch(unique, "Beyonce"))
+        val twins = """{"results":{"artists":{"data":[
+            {"id":"1","attributes":{"name":"John Smith"}},
+            {"id":"2","attributes":{"name":"John Smith"}}]}}}"""
+        assertNull(p.pickExactArtistMatch(twins, "John Smith"))
+        val none = """{"results":{"artists":{"data":[{"id":"9","attributes":{"name":"Otro"}}]}}}"""
+        assertNull(p.pickExactArtistMatch(none, "Nadie"))
+        assertNull(p.pickExactArtistMatch("{}", "Nadie"))
+        assertEquals("123", p.artistIdFromUrl("https://music.apple.com/us/artist/x-y/123?l=es"))
+    }
 }

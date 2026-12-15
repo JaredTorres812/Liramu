@@ -97,6 +97,7 @@ import com.applemusic.android.data.settings.AppLanguageOption
 import com.applemusic.android.data.settings.AppSettingsUiState
 import com.applemusic.android.data.settings.CacheLimitPreset
 import com.applemusic.android.playback.AtmosPreferenceMode
+import com.applemusic.android.playback.AudioQualityMode
 import com.applemusic.android.playback.DeviceDolbyCapabilities
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -127,6 +128,8 @@ fun AccountConfigSheet(
     atmosMode: AtmosPreferenceMode,
     dolbyCapabilities: DeviceDolbyCapabilities,
     onSetAtmosMode: (AtmosPreferenceMode) -> Unit,
+    audioQualityMode: AudioQualityMode = AudioQualityMode.HIGH,
+    onSetAudioQualityMode: (AudioQualityMode) -> Unit = {},
     onSetFontOption: (AppFontOption) -> Unit,
     onSetLanguageOption: (AppLanguageOption) -> Unit,
     onSetCrossfadeSeconds: (Int) -> Unit,
@@ -450,6 +453,35 @@ fun AccountConfigSheet(
                             } else {
                                 strings.atmosDescStandard
                             },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    // Calidad de audio: Alta (256 kbps) | Rápida (64 kbps)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = strings.audioQualityTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            val qualityOptions = listOf(
+                                AudioQualityMode.HIGH to strings.audioQualityHigh,
+                                AudioQualityMode.FAST to strings.audioQualityFast
+                            )
+                            qualityOptions.forEachIndexed { idx, (qualityOpt, label) ->
+                                SegmentedButton(
+                                    selected = audioQualityMode == qualityOpt,
+                                    onClick = { onSetAudioQualityMode(qualityOpt) },
+                                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = qualityOptions.size)
+                                ) {
+                                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (audioQualityMode == AudioQualityMode.FAST) strings.audioQualityDescFast else strings.audioQualityDescHigh,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
