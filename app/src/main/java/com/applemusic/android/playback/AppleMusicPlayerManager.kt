@@ -680,6 +680,8 @@ class AppleMusicPlayerManager(
             }
 
             MediaPlayerControllerFactory.createLocalController(appContext, mainHandler, provider).apply {
+                // Que empiece a sonar con 1,5 s de audio en vez de 5 s (al iniciar y al adelantar).
+                NativeBufferTuning.apply(this)
                 addListener(nativeListener)
                 nativeController = this
             }
