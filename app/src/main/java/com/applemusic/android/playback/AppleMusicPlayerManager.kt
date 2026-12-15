@@ -32,6 +32,7 @@ import com.apple.android.music.playback.queue.PlaybackQueueInsertionType
 import com.apple.android.music.playback.queue.PlaybackQueueItemsAdded
 import com.apple.android.music.playback.queue.StationPlaybackQueueItemProvider
 import com.apple.android.sdk.authentication.TokenProvider
+import com.applemusic.android.auth.AppleMusicCredentials
 import com.applemusic.android.auth.TokenManager
 import com.applemusic.android.data.model.HomeItem
 import com.applemusic.android.data.model.QueueTrackItem
@@ -64,6 +65,7 @@ data class PlaybackUiState(
     val audioVariantBadge: String? = null,
     val dolbyCapabilities: DeviceDolbyCapabilities = DeviceDolbyCapabilities(),
     val atmosMode: AtmosPreferenceMode = AtmosPreferenceMode.AUTOMATIC,
+    val audioQualityMode: AudioQualityMode = AudioQualityMode.HIGH,
     val crossfadeSeconds: Int = 0,
     val autoMixEnabled: Boolean = false,
     val isTransitioning: Boolean = false,
@@ -89,6 +91,36 @@ class AppleMusicPlayerManager(
     private var nativeRejectedWebToken = false
     /** El SDK nativo ya reprodujo audio con las credenciales actuales: sus errores posteriores son del contenido, no del token. */
     private var nativeWorkedWithCurrentToken = false
+
+    /**
+     * Con sesión solo web y Atmos activo se intenta primero el motor nativo (es el único que da Atmos).
+     * Si el SDK rechaza ese token, antes se volvía a intentar en la primera canción de CADA arranque y esa
+     * canción tardaba en empezar. Ahora el rechazo se recuerda para ese token concreto durante unas horas.
+     */
+    private fun webTokenFingerprint(creds: AppleMusicCredentials = tokenManager.getCredentials()): String =
+        (creds.webDeveloperToken.trim() + "|" + creds.webUserToken.trim()).hashCode().toString()
+
+    private fun rememberNativeRejection() {
+        audioPrefs.edit()
+            .putString(KEY_NATIVE_REJECTED_FP, webTokenFingerprint())
+            .putLong(KEY_NATIVE_REJECTED_AT, System.currentTimeMillis())
+            .apply()
+    }
+
+    private fun forgetNativeRejection() {
+        if (!audioPrefs.contains(KEY_NATIVE_REJECTED_FP)) return
+        audioPrefs.edit().remove(KEY_NATIVE_REJECTED_FP).remove(KEY_NATIVE_REJECTED_AT).apply()
+    }
+
+    /** El token web actual ya fue rechazado por el SDK nativo hace poco (en esta sesión o en una anterior). */
+    private fun isWebTokenRejectedByNative(creds: AppleMusicCredentials): Boolean {
+        val fp = webTokenFingerprint(creds)
+        val savedFp = audioPrefs.getString(KEY_NATIVE_REJECTED_FP, null)
+        val savedAt = audioPrefs.getLong(KEY_NATIVE_REJECTED_AT, 0L)
+        val fresh = System.currentTimeMillis() - savedAt in 0..NATIVE_REJECTION_TTL_MS
+        // El rechazo en memoria (también los de red, que no se guardan) sigue valiendo en esta sesión.
+        return (savedFp == fp && fresh) || (nativeRejectedWebToken && (savedFp == null || savedFp == fp))
+    }
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -267,12 +299,14 @@ class AppleMusicPlayerManager(
         val savedAtmos = audioPrefs.getString(KEY_ATMOS_MODE, AtmosPreferenceMode.AUTOMATIC.name)
             ?.let { name -> runCatching { AtmosPreferenceMode.valueOf(name) }.getOrNull() }
             ?: AtmosPreferenceMode.AUTOMATIC
+        val savedQuality = savedAudioQualityMode()
         val caps = AudioSpatialCapabilities.inspectDeviceCapabilities(appContext)
-        AudioSpatialCapabilities.applyNativePreferences(appContext, savedAtmos, caps)
+        AudioSpatialCapabilities.applyNativePreferences(appContext, savedAtmos, caps, savedQuality)
         _state.update {
             it.copy(
                 dolbyCapabilities = caps,
-                atmosMode = savedAtmos
+                atmosMode = savedAtmos,
+                audioQualityMode = savedQuality
             )
         }
         restoreLastPlaybackState()
@@ -408,7 +442,8 @@ class AppleMusicPlayerManager(
         val creds = tokenManager.getCredentials()
         val atmosWanted = _state.value.atmosMode != AtmosPreferenceMode.OFF
         val hasNativeCreds = creds.hasDeveloperToken && creds.hasUserToken
-        val hasWebCreds = creds.hasWebSession && creds.webDeveloperToken.isNotBlank() && !nativeRejectedWebToken
+        val hasWebCreds = creds.hasWebSession && creds.webDeveloperToken.isNotBlank() &&
+            !isWebTokenRejectedByNative(creds)
         return hasNativeCreds || (atmosWanted && hasWebCreds)
     }
 
@@ -429,10 +464,32 @@ class AppleMusicPlayerManager(
     fun setAtmosMode(mode: AtmosPreferenceMode) {
         audioPrefs.edit().putString(KEY_ATMOS_MODE, mode.name).apply()
         val caps = AudioSpatialCapabilities.inspectDeviceCapabilities(appContext)
-        AudioSpatialCapabilities.applyNativePreferences(appContext, mode, caps)
+        AudioSpatialCapabilities.applyNativePreferences(appContext, mode, caps, _state.value.audioQualityMode)
         // Al reactivar Atmos se vuelve a intentar el motor nativo (el web nunca entrega Atmos).
-        if (mode != AtmosPreferenceMode.OFF) nativeRejectedWebToken = false
+        if (mode != AtmosPreferenceMode.OFF) {
+            nativeRejectedWebToken = false
+            forgetNativeRejection()
+        }
         _state.update { it.copy(atmosMode = mode, dolbyCapabilities = caps) }
+    }
+
+    private fun savedAudioQualityMode(): AudioQualityMode =
+        audioPrefs.getString(KEY_AUDIO_QUALITY_MODE, AudioQualityMode.HIGH.name)
+            ?.let { name -> runCatching { AudioQualityMode.valueOf(name) }.getOrNull() }
+            ?: AudioQualityMode.HIGH
+
+    private fun webBitrateJs(mode: AudioQualityMode): String {
+        val kbps = if (mode == AudioQualityMode.FAST) 64 else 256
+        return "window.__amBitrate = $kbps; try { var __mk = window.MusicKit && MusicKit.getInstance && MusicKit.getInstance(); if (__mk) __mk.bitrate = $kbps; } catch (e) {}"
+    }
+
+    /** Alta (256 kbps) o Rápida (64 kbps). Aplica al motor nativo y al web; las siguientes canciones ya la usan. */
+    fun setAudioQualityMode(mode: AudioQualityMode) {
+        audioPrefs.edit().putString(KEY_AUDIO_QUALITY_MODE, mode.name).apply()
+        val caps = AudioSpatialCapabilities.inspectDeviceCapabilities(appContext)
+        AudioSpatialCapabilities.applyNativePreferences(appContext, _state.value.atmosMode, caps, mode)
+        evalWebJs(webBitrateJs(mode))
+        _state.update { it.copy(audioQualityMode = mode, dolbyCapabilities = caps) }
     }
 
     fun prewarmWebPlayer() {
@@ -1439,6 +1496,7 @@ class AppleMusicPlayerManager(
                 override fun onPageFinished(view: WebView, url: String?) {
                     if (url?.contains("music.apple.com") == true) {
                         view.evaluateJavascript(WEB_CLOAK_CSS_JS, null)
+                        view.evaluateJavascript(webBitrateJs(_state.value.audioQualityMode), null)
                         view.evaluateJavascript(WEB_PLAYER_HOOK_JS, null)
                     }
                 }
@@ -1666,6 +1724,7 @@ class AppleMusicPlayerManager(
             if (currentState == PlaybackState.PLAYING) {
                 nativeWorkedWithCurrentToken = true
                 nativeRejectedWebToken = false
+                forgetNativeRejection()
             }
             val badge = AudioSpatialCapabilities.mapAudioVariantBadge(controller.audioVariant)
             _state.update {
@@ -1681,10 +1740,13 @@ class AppleMusicPlayerManager(
         }
 
         override fun onPlaybackStateUpdated(controller: MediaPlayerController) {
+            // El SDK sabe qué pista suena (Atmos o estéreo) poco después de empezar: refrescar la etiqueta.
+            val badge = AudioSpatialCapabilities.mapAudioVariantBadge(controller.audioVariant)
             _state.update {
                 it.copy(
                     positionMs = controller.currentPosition.coerceAtLeast(0L),
-                    durationMs = controller.duration.coerceAtLeast(it.durationMs)
+                    durationMs = controller.duration.coerceAtLeast(it.durationMs),
+                    audioVariantBadge = badge ?: it.audioVariantBadge
                 )
             }
         }
@@ -1794,6 +1856,11 @@ class AppleMusicPlayerManager(
             // sin sesión web (tablet), se quedaban sin cargar. Solo se marca si el nativo nunca funcionó con este token.
             if (!(creds.hasDeveloperToken && creds.hasUserToken) && !nativeWorkedWithCurrentToken) {
                 nativeRejectedWebToken = true
+                // Solo se recuerda entre arranques un rechazo del token (no un fallo de red ni de una canción).
+                val tokenRejected = error.type == MediaPlayerException.TYPE_MUSIC_USER_TOKEN_ERROR ||
+                    error.type == MediaPlayerException.TYPE_DRM ||
+                    error.type == MediaPlayerException.TYPE_USER_SUBSCRIPTION_INVALID
+                if (tokenRejected && creds.hasWebSession) rememberNativeRejection()
             }
             val fallbackReq = pendingRequest
             if (fallbackReq != null && !usingWebEngine) {
@@ -1833,6 +1900,10 @@ class AppleMusicPlayerManager(
     private companion object {
         const val TAG = "AppleMusicPlayer"
         const val KEY_ATMOS_MODE = "dolby_atmos_mode"
+        const val KEY_AUDIO_QUALITY_MODE = "audio_quality_mode"
+        const val KEY_NATIVE_REJECTED_FP = "native_rejected_web_token_fp"
+        const val KEY_NATIVE_REJECTED_AT = "native_rejected_web_token_at"
+        const val NATIVE_REJECTION_TTL_MS = 12L * 60L * 60L * 1000L
         const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -1955,7 +2026,7 @@ class AppleMusicPlayerManager(
                   } catch (e) {}
                 };
                 try { if (typeof mk.autoplayEnabled === 'boolean' && !mk.autoplayEnabled) mk.autoplayEnabled = true; } catch (e) {}
-                try { mk.bitrate = 256; } catch (e) {}
+                try { mk.bitrate = (window.__amBitrate === 64 ? 64 : 256); } catch (e) {}
                 window.__amEnsureVideoStage(mk, false);
                 function serializeQueue() {
                   try {
