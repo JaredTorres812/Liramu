@@ -804,6 +804,8 @@ private fun AppleMusicApp(
             atmosMode = playback.atmosMode,
             dolbyCapabilities = playback.dolbyCapabilities,
             onSetAtmosMode = homeViewModel::setAtmosMode,
+            audioQualityMode = playback.audioQualityMode,
+            onSetAudioQualityMode = homeViewModel::setAudioQualityMode,
             onSetFontOption = homeViewModel::setFontOption,
             onSetLanguageOption = homeViewModel::setLanguageOption,
             onSetCrossfadeSeconds = homeViewModel::setCrossfadeSeconds,

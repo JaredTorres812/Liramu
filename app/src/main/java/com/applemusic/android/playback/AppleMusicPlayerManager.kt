@@ -65,6 +65,7 @@ data class PlaybackUiState(
     val audioVariantBadge: String? = null,
     val dolbyCapabilities: DeviceDolbyCapabilities = DeviceDolbyCapabilities(),
     val atmosMode: AtmosPreferenceMode = AtmosPreferenceMode.AUTOMATIC,
+    val audioQualityMode: AudioQualityMode = AudioQualityMode.HIGH,
     val crossfadeSeconds: Int = 0,
     val autoMixEnabled: Boolean = false,
     val isTransitioning: Boolean = false,
@@ -298,12 +299,14 @@ class AppleMusicPlayerManager(
         val savedAtmos = audioPrefs.getString(KEY_ATMOS_MODE, AtmosPreferenceMode.AUTOMATIC.name)
             ?.let { name -> runCatching { AtmosPreferenceMode.valueOf(name) }.getOrNull() }
             ?: AtmosPreferenceMode.AUTOMATIC
+        val savedQuality = savedAudioQualityMode()
         val caps = AudioSpatialCapabilities.inspectDeviceCapabilities(appContext)
-        AudioSpatialCapabilities.applyNativePreferences(appContext, savedAtmos, caps)
+        AudioSpatialCapabilities.applyNativePreferences(appContext, savedAtmos, caps, savedQuality)
         _state.update {
             it.copy(
                 dolbyCapabilities = caps,
-                atmosMode = savedAtmos
+                atmosMode = savedAtmos,
+                audioQualityMode = savedQuality
             )
         }
         restoreLastPlaybackState()
@@ -461,13 +464,32 @@ class AppleMusicPlayerManager(
     fun setAtmosMode(mode: AtmosPreferenceMode) {
         audioPrefs.edit().putString(KEY_ATMOS_MODE, mode.name).apply()
         val caps = AudioSpatialCapabilities.inspectDeviceCapabilities(appContext)
-        AudioSpatialCapabilities.applyNativePreferences(appContext, mode, caps)
+        AudioSpatialCapabilities.applyNativePreferences(appContext, mode, caps, _state.value.audioQualityMode)
         // Al reactivar Atmos se vuelve a intentar el motor nativo (el web nunca entrega Atmos).
         if (mode != AtmosPreferenceMode.OFF) {
             nativeRejectedWebToken = false
             forgetNativeRejection()
         }
         _state.update { it.copy(atmosMode = mode, dolbyCapabilities = caps) }
+    }
+
+    private fun savedAudioQualityMode(): AudioQualityMode =
+        audioPrefs.getString(KEY_AUDIO_QUALITY_MODE, AudioQualityMode.HIGH.name)
+            ?.let { name -> runCatching { AudioQualityMode.valueOf(name) }.getOrNull() }
+            ?: AudioQualityMode.HIGH
+
+    private fun webBitrateJs(mode: AudioQualityMode): String {
+        val kbps = if (mode == AudioQualityMode.FAST) 64 else 256
+        return "window.__amBitrate = $kbps; try { var __mk = window.MusicKit && MusicKit.getInstance && MusicKit.getInstance(); if (__mk) __mk.bitrate = $kbps; } catch (e) {}"
+    }
+
+    /** Alta (256 kbps) o Rápida (64 kbps). Aplica al motor nativo y al web; las siguientes canciones ya la usan. */
+    fun setAudioQualityMode(mode: AudioQualityMode) {
+        audioPrefs.edit().putString(KEY_AUDIO_QUALITY_MODE, mode.name).apply()
+        val caps = AudioSpatialCapabilities.inspectDeviceCapabilities(appContext)
+        AudioSpatialCapabilities.applyNativePreferences(appContext, _state.value.atmosMode, caps, mode)
+        evalWebJs(webBitrateJs(mode))
+        _state.update { it.copy(audioQualityMode = mode, dolbyCapabilities = caps) }
     }
 
     fun prewarmWebPlayer() {
@@ -1474,6 +1496,7 @@ class AppleMusicPlayerManager(
                 override fun onPageFinished(view: WebView, url: String?) {
                     if (url?.contains("music.apple.com") == true) {
                         view.evaluateJavascript(WEB_CLOAK_CSS_JS, null)
+                        view.evaluateJavascript(webBitrateJs(_state.value.audioQualityMode), null)
                         view.evaluateJavascript(WEB_PLAYER_HOOK_JS, null)
                     }
                 }
@@ -1877,6 +1900,7 @@ class AppleMusicPlayerManager(
     private companion object {
         const val TAG = "AppleMusicPlayer"
         const val KEY_ATMOS_MODE = "dolby_atmos_mode"
+        const val KEY_AUDIO_QUALITY_MODE = "audio_quality_mode"
         const val KEY_NATIVE_REJECTED_FP = "native_rejected_web_token_fp"
         const val KEY_NATIVE_REJECTED_AT = "native_rejected_web_token_at"
         const val NATIVE_REJECTION_TTL_MS = 12L * 60L * 60L * 1000L
@@ -2002,7 +2026,7 @@ class AppleMusicPlayerManager(
                   } catch (e) {}
                 };
                 try { if (typeof mk.autoplayEnabled === 'boolean' && !mk.autoplayEnabled) mk.autoplayEnabled = true; } catch (e) {}
-                try { mk.bitrate = 256; } catch (e) {}
+                try { mk.bitrate = (window.__amBitrate === 64 ? 64 : 256); } catch (e) {}
                 window.__amEnsureVideoStage(mk, false);
                 function serializeQueue() {
                   try {

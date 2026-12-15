@@ -25,6 +25,7 @@ import com.applemusic.android.data.settings.AppSettingsManager
 import com.applemusic.android.data.settings.AppSettingsUiState
 import com.applemusic.android.playback.AppleMusicPlayerManager
 import com.applemusic.android.playback.AtmosPreferenceMode
+import com.applemusic.android.playback.AudioQualityMode
 import com.applemusic.android.playback.PlaybackUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1180,6 +1181,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun setAtmosMode(mode: AtmosPreferenceMode) {
         playerManager.setAtmosMode(mode)
         showFeedback("Dolby Atmos: ${mode.label}")
+    }
+
+    fun setAudioQualityMode(mode: AudioQualityMode) {
+        playerManager.setAudioQualityMode(mode)
+        val kbps = if (mode == AudioQualityMode.FAST) 64 else 256
+        showFeedback("Calidad: ${mode.label} ($kbps kbps)")
     }
 
     fun showFeedback(message: String) {

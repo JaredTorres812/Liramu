@@ -15,6 +15,12 @@ import com.apple.android.music.playback.player.AudioConstants
 import com.apple.android.music.playback.preferences.MediaPlaybackPreferences
 import com.apple.android.music.util.AudioDeviceCapabilities
 
+/** Calidad del audio estéreo (sin Atmos): Alta = AAC 256 kbps, Rápida = HE-AAC 64 kbps. */
+enum class AudioQualityMode(val label: String) {
+    HIGH("Alta"),
+    FAST("Rápida")
+}
+
 enum class AtmosPreferenceMode(val label: String) {
     AUTOMATIC("Automático"),
     ALWAYS_ON("Siempre"),
@@ -132,7 +138,8 @@ object AudioSpatialCapabilities {
     fun applyNativePreferences(
         context: Context,
         atmosMode: AtmosPreferenceMode,
-        caps: DeviceDolbyCapabilities = inspectDeviceCapabilities(context)
+        caps: DeviceDolbyCapabilities = inspectDeviceCapabilities(context),
+        qualityMode: AudioQualityMode = AudioQualityMode.HIGH
     ) {
         runCatching {
             val prefs = MediaPlaybackPreferences.with(context.applicationContext)
@@ -146,13 +153,19 @@ object AudioSpatialCapabilities {
             }
             prefs.setDolbyAtmosState(sdkAtmos)
             prefs.setLosslessEnabled(false)
-            prefs.setHighQualityOnCellularEnabled(true)
-            prefs.setWifiAudioQuality(AudioQuality.HIGH_QUALITY)
-            prefs.setCellularAudioQuality(AudioQuality.HIGH_QUALITY)
+            // HIGH_QUALITY deja al SDK usar la pista AAC 256k; HIGH_EFFICIENCY lo limita a la de 64k,
+            // que baja unas 4 veces menos datos y arranca y adelanta antes con internet lento.
+            val stereoQuality = when (qualityMode) {
+                AudioQualityMode.HIGH -> AudioQuality.HIGH_QUALITY
+                AudioQualityMode.FAST -> AudioQuality.HIGH_EFFICIENCY
+            }
+            prefs.setHighQualityOnCellularEnabled(qualityMode == AudioQualityMode.HIGH)
+            prefs.setWifiAudioQuality(stereoQuality)
+            prefs.setCellularAudioQuality(stereoQuality)
             prefs.setBitStreamSwitching(true)
             Log.d(
                 TAG,
-                "Applied Apple SDK prefs: dolby=${prefs.dolbyAtmosState}, wifi=${prefs.wifiAudioQuality}, cellular=${prefs.cellularAudioQuality}, decoder=${caps.isDolbyAtmosSupported}"
+                "Applied Apple SDK prefs: quality=$qualityMode, dolby=${prefs.dolbyAtmosState}, wifi=${prefs.wifiAudioQuality}, cellular=${prefs.cellularAudioQuality}, decoder=${caps.isDolbyAtmosSupported}"
             )
         }.onFailure {
             Log.w(TAG, "No se pudo configurar MediaPlaybackPreferences", it)
