@@ -165,11 +165,20 @@ class AppleMusicPlayerManager(
 
     private val mediaSessionBridge: PlaybackMediaSessionBridge
 
+    /**
+     * Carga diferida de music.apple.com en el WebView. Con el motor nativo, cargar toda la página al abrir la app
+     * competía por red y CPU con la primera canción y la hacía tardar en sonar. Ahora se carga cuando la
+     * canción ya lleva un rato sonando (o a los 15 s si no se reproduce nada); radio y videos la cargan al pedirla.
+     */
+    private val deferredWebPrewarm = Runnable { prewarmWebPlayer() }
+
     private fun filterStaleSeekPosition(incomingMs: Long, fallbackMs: Long, nowMs: Long): Long {
         val target = pendingSeekTargetMs
         if (target < 0L) return incomingMs.coerceAtLeast(0L)
         val elapsed = nowMs - pendingSeekAtMs
-        if (elapsed > 2_000L) {
+        // El SDK nativo puede tardar varios segundos en llegar al punto pedido si esa parte no está descargada;
+        // antes de 6 s, una posición vieja no debe regresar la barra a donde estaba.
+        if (elapsed > 6_000L) {
             pendingSeekTargetMs = -1L
             return incomingMs.coerceAtLeast(0L)
         }
@@ -186,8 +195,9 @@ class AppleMusicPlayerManager(
             val nowMs = SystemClock.elapsedRealtime()
             if (!usingWebEngine) {
                 nativeController?.let { ctrl ->
-                    if (ctrl.playbackState == PlaybackState.PLAYING) {
-                        val rawPos = ctrl.currentPosition.coerceAtLeast(0L)
+                    // El SDK devuelve -1 mientras busca o prepara: se ignora en vez de poner la barra en 0:00.
+                    val rawPos = ctrl.currentPosition
+                    if (ctrl.playbackState == PlaybackState.PLAYING && rawPos >= 0L) {
                         _state.update {
                             val cleanPos = filterStaleSeekPosition(rawPos, it.positionMs, nowMs)
                             val posChanged = cleanPos != it.positionMs
@@ -420,7 +430,11 @@ class AppleMusicPlayerManager(
         }
         // El motor nativo (Atmos) se calienta primero; el WebView de respaldo se precalienta pronto para Radio y Videos.
         mainHandler.postDelayed({ prewarmNativeController() }, 250L)
-        mainHandler.postDelayed({ prewarmWebPlayer() }, if (shouldUseNativeEngine()) 1_400L else 600L)
+        if (shouldUseNativeEngine()) {
+            mainHandler.postDelayed(deferredWebPrewarm, 15_000L)
+        } else {
+            mainHandler.postDelayed({ prewarmWebPlayer() }, 600L)
+        }
     }
 
     @Volatile
@@ -1594,7 +1608,13 @@ class AppleMusicPlayerManager(
                 webPlayerReady = true
                 val pending = pendingWebQueueJs
                 pendingWebQueueJs = null
-                if (!pending.isNullOrBlank()) evalWebJs(pending)
+                if (!pending.isNullOrBlank()) {
+                    evalWebJs(pending)
+                } else if (!usingWebEngine && nativeController != null) {
+                    // La página de music.apple.com acaba de cargar mientras suena el motor nativo: que no reproduzca
+                    // nada (videos de portada incluidos), para no gastar CPU y red ni quitarle el foco de audio.
+                    silenceWebPlayer()
+                }
             }
         }
 
@@ -1804,13 +1824,19 @@ class AppleMusicPlayerManager(
                 val sinceToggle = SystemClock.elapsedRealtime() - lastPlayPauseToggleAtMs
                 Log.d(TAG, "Nativo dejó de sonar: estado=$currentState, intención=$userIntentPlaying, ms desde toque=$sinceToggle")
             }
+            if (currentState == PlaybackState.PLAYING && !usingWebEngine && webPlayerView == null) {
+                mainHandler.removeCallbacks(deferredWebPrewarm)
+                mainHandler.postDelayed(deferredWebPrewarm, 10_000L)
+            }
             val badge = AudioSpatialCapabilities.mapAudioVariantBadge(controller.audioVariant)
+            val now = SystemClock.elapsedRealtime()
+            val rawPos = controller.currentPosition
             _state.update {
                 it.copy(
                     isPlaying = currentState == PlaybackState.PLAYING,
                     isBuffering = false,
-                    positionMs = controller.currentPosition.coerceAtLeast(0L),
-                    positionUpdatedAtElapsedMs = SystemClock.elapsedRealtime(),
+                    positionMs = if (rawPos >= 0L) filterStaleSeekPosition(rawPos, it.positionMs, now) else it.positionMs,
+                    positionUpdatedAtElapsedMs = now,
                     durationMs = controller.duration.coerceAtLeast(it.durationMs),
                     audioVariantBadge = badge ?: it.audioVariantBadge
                 )
@@ -1818,9 +1844,14 @@ class AppleMusicPlayerManager(
         }
 
         override fun onPlaybackStateUpdated(controller: MediaPlayerController) {
+            val now = SystemClock.elapsedRealtime()
+            val rawPos = controller.currentPosition
             _state.update {
+                // -1 = el SDK está buscando o preparando; una posición vieja justo después de adelantar se filtra.
+                val pos = if (rawPos >= 0L) filterStaleSeekPosition(rawPos, it.positionMs, now) else it.positionMs
                 it.copy(
-                    positionMs = controller.currentPosition.coerceAtLeast(0L),
+                    positionMs = pos,
+                    positionUpdatedAtElapsedMs = if (pos != it.positionMs) now else it.positionUpdatedAtElapsedMs,
                     durationMs = controller.duration.coerceAtLeast(it.durationMs)
                 )
             }
