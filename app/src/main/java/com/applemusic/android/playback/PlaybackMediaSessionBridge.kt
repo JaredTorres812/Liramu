@@ -19,6 +19,9 @@ import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import coil.imageLoader
@@ -47,6 +50,10 @@ internal object PlaybackSessionRegistry {
 
     @Volatile
     var onPlayFromMediaId: ((String) -> Unit)? = null
+
+    /** Última notificación de reproducción, para que el servicio en primer plano la use al arrancar. */
+    @Volatile
+    var latestNotification: Notification? = null
 }
 
 /**
@@ -72,6 +79,23 @@ internal class PlaybackMediaSessionBridge(
     private var cachedArtwork: Bitmap? = null
     private var artworkJob: Job? = null
     private var lastState: PlaybackUiState = PlaybackUiState()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var hadItem = false
+    private var lastQueueSignature: String? = null
+    private var lastPublishedPlaybackKey: Pair<Int, Float>? = null
+    private var lastPublishedPosMs = 0L
+    private var lastPublishedAtMs = 0L
+    private var lastPublishedSpeed = 0f
+    private var lastPublishedMetaKey: MetaKey? = null
+
+    private data class MetaKey(
+        val title: String,
+        val subtitle: String,
+        val album: String?,
+        val durationMs: Long,
+        val isPlaying: Boolean,
+        val artwork: Bitmap?
+    )
 
     private val actionReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -167,37 +191,118 @@ internal class PlaybackMediaSessionBridge(
         PlaybackSessionRegistry.latestState = state
         val item = state.currentItem
         if (item == null) {
-            notificationManager.cancel(NOTIFICATION_ID)
-            mediaSession.isActive = false
+            if (hadItem) {
+                hadItem = false
+                lastQueueSignature = null
+                lastPublishedPlaybackKey = null
+                lastPublishedMetaKey = null
+                notificationManager.cancel(NOTIFICATION_ID)
+                PlaybackSessionRegistry.latestNotification = null
+                PlaybackForegroundService.stop()
+                mediaSession.isActive = false
+            }
             return
         }
+        hadItem = true
 
         if (!mediaSession.isActive) mediaSession.isActive = true
 
-        // Publicar cola para Android Auto (Up Next / En cola)
-        if (state.queueItems.isNotEmpty()) {
-            val queue = state.queueItems.take(50).map { track ->
-                val desc = MediaDescription.Builder()
-                    .setMediaId("${AppleMusicAutoService.QUEUE_PREFIX}${track.index}")
-                    .setTitle(track.title)
-                    .setSubtitle(track.subtitle)
-                    .apply {
-                        track.artworkUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                            setIconUri(Uri.parse(toHighResArtworkUrl(url)))
+        // Antes TODO esto se publicaba cada 400 ms (cola de 50 pistas, metadatos con portada de 1024 px
+        // y la notificación completa). Eso saturaba el hilo principal, el recolector de basura y la
+        // interfaz del sistema, y se notaba como tirones en el audio. Ahora solo se publica lo que cambió.
+        publishQueueIfChanged(state)
+        publishPlaybackStateIfChanged(state)
+
+        val artUrl = item.artworkUrl?.takeIf { it.isNotBlank() }
+        if (artUrl != lastArtworkUrl) {
+            lastArtworkUrl = artUrl
+            cachedArtwork = null
+            artworkJob?.cancel()
+            if (artUrl != null) {
+                artworkJob = scope.launch {
+                    val bmp = loadArtworkBitmap(artUrl)
+                    if (bmp != null) {
+                        mainHandler.post {
+                            if (lastArtworkUrl == artUrl) {
+                                cachedArtwork = bmp
+                                update(lastState)
+                            }
                         }
                     }
-                    .build()
-                MediaSession.QueueItem(desc, track.index.toLong())
+                }
             }
-            mediaSession.setQueue(queue)
-            mediaSession.setQueueTitle(state.contextTitle ?: "En cola")
         }
 
+        val metaKey = MetaKey(
+            title = item.title,
+            subtitle = item.subtitle,
+            album = state.contextTitle?.takeIf { it.isNotBlank() && !state.isAutoplayItem },
+            durationMs = state.durationMs.coerceAtLeast(0L),
+            isPlaying = state.isPlaying,
+            artwork = cachedArtwork
+        )
+        if (metaKey != lastPublishedMetaKey) {
+            lastPublishedMetaKey = metaKey
+            publishMetadataAndNotification(state)
+        }
+
+        // Servicio en primer plano mientras suena: sin él Android congela o baja la prioridad de la app
+        // al apagar la pantalla o salir de ella, y el audio se corta a ratos.
+        if (state.isPlaying || state.isBuffering) {
+            PlaybackForegroundService.startOrUpdate(context)
+        } else {
+            PlaybackForegroundService.pause()
+        }
+    }
+
+    private fun publishQueueIfChanged(state: PlaybackUiState) {
+        if (state.queueItems.isEmpty()) return
+        val queueSlice = state.queueItems.take(50)
+        val signature = buildString {
+            append(state.contextTitle.orEmpty()).append('|')
+            queueSlice.forEach { append(it.index).append(':').append(it.id).append(',') }
+        }
+        if (signature == lastQueueSignature) return
+        lastQueueSignature = signature
+        val queue = queueSlice.map { track ->
+            val desc = MediaDescription.Builder()
+                .setMediaId("${AppleMusicAutoService.QUEUE_PREFIX}${track.index}")
+                .setTitle(track.title)
+                .setSubtitle(track.subtitle)
+                .apply {
+                    track.artworkUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                        setIconUri(Uri.parse(toHighResArtworkUrl(url)))
+                    }
+                }
+                .build()
+            MediaSession.QueueItem(desc, track.index.toLong())
+        }
+        mediaSession.setQueue(queue)
+        mediaSession.setQueueTitle(state.contextTitle ?: "En cola")
+    }
+
+    private fun publishPlaybackStateIfChanged(state: PlaybackUiState) {
         val pbState = when {
             state.isBuffering -> PlaybackState.STATE_BUFFERING
             state.isPlaying -> PlaybackState.STATE_PLAYING
             else -> PlaybackState.STATE_PAUSED
         }
+        val speed = if (state.isPlaying && !state.isBuffering) 1f else 0f
+        val now = SystemClock.elapsedRealtime()
+        val reportedPos = state.positionMs.coerceAtLeast(0L)
+        val reportedAt = state.positionUpdatedAtElapsedMs.takeIf { it > 0L } ?: now
+        val key = pbState to speed
+        // El sistema calcula solo la posición a partir de la velocidad; solo se vuelve a publicar si cambia
+        // el estado o si la posición real se separa de la calculada (por ejemplo, al adelantar).
+        val expected = lastPublishedPosMs + ((now - lastPublishedAtMs) * lastPublishedSpeed).toLong()
+        val actualNow = reportedPos + ((now - reportedAt) * speed).toLong()
+        val drifted = kotlin.math.abs(actualNow - expected) > POSITION_DRIFT_TOLERANCE_MS
+        if (key == lastPublishedPlaybackKey && !drifted) return
+        lastPublishedPlaybackKey = key
+        lastPublishedPosMs = reportedPos
+        lastPublishedAtMs = reportedAt
+        lastPublishedSpeed = speed
+
         val actions = PlaybackState.ACTION_PLAY or
             PlaybackState.ACTION_PAUSE or
             PlaybackState.ACTION_PLAY_PAUSE or
@@ -208,27 +313,9 @@ internal class PlaybackMediaSessionBridge(
         mediaSession.setPlaybackState(
             PlaybackState.Builder()
                 .setActions(actions)
-                .setState(pbState, state.positionMs.coerceAtLeast(0L), if (state.isPlaying) 1f else 0f)
+                .setState(pbState, reportedPos, speed, reportedAt)
                 .build()
         )
-
-        val artUrl = item.artworkUrl?.takeIf { it.isNotBlank() }
-        if (artUrl != lastArtworkUrl) {
-            lastArtworkUrl = artUrl
-            cachedArtwork = null
-            artworkJob?.cancel()
-            if (artUrl != null) {
-                artworkJob = scope.launch {
-                    val bmp = loadArtworkBitmap(artUrl)
-                    if (lastArtworkUrl == artUrl && bmp != null) {
-                        cachedArtwork = bmp
-                        publishMetadataAndNotification(lastState)
-                    }
-                }
-            }
-        }
-
-        publishMetadataAndNotification(state)
     }
 
     private fun publishMetadataAndNotification(state: PlaybackUiState) {
@@ -242,16 +329,8 @@ internal class PlaybackMediaSessionBridge(
         }
         cachedArtwork?.let {
             metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
-            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, it)
-            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, it)
         }
         mediaSession.setMetadata(metaBuilder.build())
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-            if (!granted) return
-        }
 
         val contentIntent = PendingIntent.getActivity(
             context,
@@ -299,8 +378,17 @@ internal class PlaybackMediaSessionBridge(
 
         cachedArtwork?.let { builder.setLargeIcon(it) }
 
+        val notification = builder.build()
+        PlaybackSessionRegistry.latestNotification = notification
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
         runCatching {
-            notificationManager.notify(NOTIFICATION_ID, builder.build())
+            notificationManager.notify(NOTIFICATION_ID, notification)
         }
     }
 
@@ -341,15 +429,15 @@ internal class PlaybackMediaSessionBridge(
         val hiResUrl = toHighResArtworkUrl(url)
         val req = ImageRequest.Builder(context)
             .data(hiResUrl)
-            .size(1024)
+            .size(720)
             .allowHardware(false)
             .build()
         val drawable = (context.imageLoader.execute(req) as? SuccessResult)?.drawable ?: return null
         if (drawable is android.graphics.drawable.BitmapDrawable && drawable.bitmap != null) {
             return@runCatching drawable.bitmap.copy(Bitmap.Config.ARGB_8888, false)
         }
-        val width = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceIn(512, 1024) ?: 1024
-        val height = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceIn(512, 1024) ?: 1024
+        val width = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceIn(320, 720) ?: 720
+        val height = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceIn(320, 720) ?: 720
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         drawable.setBounds(0, 0, width, height)
@@ -359,6 +447,8 @@ internal class PlaybackMediaSessionBridge(
 
     fun release() {
         runCatching { context.unregisterReceiver(actionReceiver) }
+        PlaybackForegroundService.stop()
+        PlaybackSessionRegistry.latestNotification = null
         notificationManager.cancel(NOTIFICATION_ID)
         mediaSession.isActive = false
         mediaSession.release()
@@ -366,8 +456,9 @@ internal class PlaybackMediaSessionBridge(
     }
 
     companion object {
-        private const val CHANNEL_ID = "apple_music_playback"
-        private const val NOTIFICATION_ID = 4201
+        internal const val CHANNEL_ID = "apple_music_playback"
+        internal const val NOTIFICATION_ID = 4201
+        private const val POSITION_DRIFT_TOLERANCE_MS = 1_500L
         private const val ACTION_PREV = "com.applemusic.android.action.PREV"
         private const val ACTION_TOGGLE = "com.applemusic.android.action.TOGGLE"
         private const val ACTION_NEXT = "com.applemusic.android.action.NEXT"
